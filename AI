@@ -1,0 +1,5010 @@
+--========================================
+-- [AI] ROBLOX GAME ASSISTANT - FIXED
+-- Local client script. Replace the API key placeholder before use.
+--========================================
+
+local API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
+local API_KEY_FILE = "roblox_ai_groq_key.txt"
+
+-- Reuse a key passed by the teleport bootstrap / current executor environment.
+pcall(function()
+    local shared = _G
+    if type(getgenv) == "function" then
+        local candidate = getgenv()
+        if type(candidate) == "table" then
+            shared = candidate
+        end
+    end
+    if type(shared.__ROBLOX_AI_GROQ_API_KEY) == "string"
+        and shared.__ROBLOX_AI_GROQ_API_KEY ~= "" then
+        API_KEY = shared.__ROBLOX_AI_GROQ_API_KEY
+    end
+end)
+
+-- Prefer the locally saved key when executor file storage is available.
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(API_KEY_FILE) then
+        local storedKey = tostring(readfile(API_KEY_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if storedKey ~= "" then
+            API_KEY = storedKey
+        end
+    end
+end)
+local API_URL = "https://api.groq.com/openai/v1/chat/completions"
+local MODEL = "openai/gpt-oss-20b"
+
+-- Required for automatic reload after teleport: paste the RAW URL of this script here.
+-- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
+-- Leave blank to disable queued autoload (rejoin/serverhop will still work).
+local AUTOLOAD_URL = ""
+local WHITELIST_FILE = "roblox_ai_whitelist.json"
+local REMEMBERED_FILE = "roblox_ai_remembered.json"
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TextChatService = game:GetService("TextChatService")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local ContentProvider = game:GetService("ContentProvider")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+
+local LocalPlayer = Players.LocalPlayer
+local OWNER_USERNAME = "gettingsniper53"
+
+-- The command marker is configurable. The word "ai" always stays in place.
+-- Default: /ai hello. After setting !, use !ai hello.
+local AI_COMMAND_PREFIX = "/"
+
+-- R15 animation assets supplied by you.
+-- Backflip candidates are tried in this order. The named "Realistic Backflip"
+-- asset is first, followed by the two other copied animation IDs.
+local BACKFLIP_ANIMATION_IDS = {
+    "rbxassetid://97711384555145",
+    "rbxassetid://14366558676",
+    "rbxassetid://10921259953"
+}
+local FLOAT_ANIMATION_ID = "rbxassetid://123178564946946"
+-- /ai car uses ONE animation only. It freezes on frame 0 while idle and
+-- resumes when GAS/BRAKE is held or the stick is used to steer.
+local CAR_ANIMATION_ID = "rbxassetid://97246018303948" -- bast car 3
+-- Roblox's default free R15 emote animations (the same assets used by /e dance and /e dance2).
+local DANCE_ANIMATION_IDS = {
+    [1] = "rbxassetid://507771019", -- /e dance
+    [2] = "rbxassetid://507776043"  -- /e dance2
+}
+
+if not LocalPlayer then
+    warn("[AI] LocalPlayer is unavailable. Run this from a client context.")
+    return
+end
+
+--========================================
+-- GROQ API KEY STARTUP MENU
+--========================================
+
+local function ShowGroqKeyMenu()
+    local placeholderKey = "YOUR_NEW_GROQ_API_KEY_HERE"
+    local existingKeyAvailable = type(API_KEY) == "string"
+        and API_KEY ~= ""
+        and API_KEY ~= placeholderKey
+
+    local guiParent = nil
+    pcall(function()
+        if type(gethui) == "function" then
+            guiParent = gethui()
+        end
+    end)
+    if not guiParent then
+        pcall(function()
+            guiParent = game:GetService("CoreGui")
+        end)
+    end
+    if not guiParent then
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+            or LocalPlayer:WaitForChild("PlayerGui", 8)
+        guiParent = playerGui
+    end
+    if not guiParent then
+        warn("[AI] Could not create the API key menu. Set API_KEY at the top of the script.")
+        return
+    end
+
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "RobloxAIKeySetup"
+    screenGui.ResetOnSpawn = false
+    screenGui.IgnoreGuiInset = true
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Main"
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+    frame.Size = UDim2.new(0, 360, 0, 224)
+    frame.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
+    frame.BorderSizePixel = 0
+    frame.Parent = screenGui
+
+    local frameCorner = Instance.new("UICorner")
+    frameCorner.CornerRadius = UDim.new(0, 12)
+    frameCorner.Parent = frame
+
+    local frameStroke = Instance.new("UIStroke")
+    frameStroke.Color = Color3.fromRGB(75, 85, 105)
+    frameStroke.Thickness = 1.2
+    frameStroke.Parent = frame
+
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.new(0, 18, 0, 14)
+    title.Size = UDim2.new(1, -36, 0, 30)
+    title.Font = Enum.Font.GothamBold
+    title.Text = "ROBLOX AI  •  API SETUP"
+    title.TextColor3 = Color3.fromRGB(245, 247, 250)
+    title.TextSize = 18
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = frame
+
+    local description = Instance.new("TextLabel")
+    description.Name = "Description"
+    description.BackgroundTransparency = 1
+    description.Position = UDim2.new(0, 18, 0, 48)
+    description.Size = UDim2.new(1, -36, 0, 35)
+    description.Font = Enum.Font.Gotham
+    description.Text = existingKeyAvailable
+        and "A saved key is available. Enter a new key or leave blank to keep it."
+        or "Paste your Groq API key below to start the AI."
+    description.TextColor3 = Color3.fromRGB(180, 188, 202)
+    description.TextSize = 11
+    description.TextWrapped = true
+    description.TextXAlignment = Enum.TextXAlignment.Left
+    description.Parent = frame
+
+    local keyBox = Instance.new("TextBox")
+    keyBox.Name = "APIKeyInput"
+    keyBox.Position = UDim2.new(0, 18, 0, 91)
+    keyBox.Size = UDim2.new(1, -36, 0, 38)
+    keyBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    keyBox.BorderSizePixel = 0
+    keyBox.ClearTextOnFocus = false
+    keyBox.Font = Enum.Font.Gotham
+    keyBox.PlaceholderText = "Groq API key (gsk_...)"
+    keyBox.Text = ""
+    keyBox.TextColor3 = Color3.fromRGB(245, 247, 250)
+    keyBox.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
+    keyBox.TextSize = 13
+    keyBox.TextXAlignment = Enum.TextXAlignment.Left
+    keyBox.Parent = frame
+
+    local keyCorner = Instance.new("UICorner")
+    keyCorner.CornerRadius = UDim.new(0, 7)
+    keyCorner.Parent = keyBox
+
+    local keyPadding = Instance.new("UIPadding")
+    keyPadding.PaddingLeft = UDim.new(0, 10)
+    keyPadding.PaddingRight = UDim.new(0, 10)
+    keyPadding.Parent = keyBox
+
+    local status = Instance.new("TextLabel")
+    status.Name = "Status"
+    status.BackgroundTransparency = 1
+    status.Position = UDim2.new(0, 18, 0, 134)
+    status.Size = UDim2.new(1, -36, 0, 26)
+    status.Font = Enum.Font.Gotham
+    status.Text = existingKeyAvailable
+        and "Your existing key is ready."
+        or "Your key is only used by this script for Groq requests."
+    status.TextColor3 = Color3.fromRGB(160, 190, 175)
+    status.TextSize = 10
+    status.TextWrapped = true
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    status.Parent = frame
+
+    local saveButton = Instance.new("TextButton")
+    saveButton.Name = "SaveAndStart"
+    saveButton.Position = UDim2.new(0, 18, 1, -48)
+    saveButton.Size = UDim2.new(0.5, -22, 0, 32)
+    saveButton.BackgroundColor3 = Color3.fromRGB(53, 126, 91)
+    saveButton.BorderSizePixel = 0
+    saveButton.Font = Enum.Font.GothamBold
+    saveButton.Text = "SAVE & START"
+    saveButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    saveButton.TextSize = 11
+    saveButton.Parent = frame
+
+    local saveCorner = Instance.new("UICorner")
+    saveCorner.CornerRadius = UDim.new(0, 7)
+    saveCorner.Parent = saveButton
+
+    local onceButton = Instance.new("TextButton")
+    onceButton.Name = "UseOnce"
+    onceButton.Position = UDim2.new(0.5, 4, 1, -48)
+    onceButton.Size = UDim2.new(0.5, -22, 0, 32)
+    onceButton.BackgroundColor3 = Color3.fromRGB(69, 91, 130)
+    onceButton.BorderSizePixel = 0
+    onceButton.Font = Enum.Font.GothamBold
+    onceButton.Text = "USE ONCE"
+    onceButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    onceButton.TextSize = 11
+    onceButton.Parent = frame
+
+    local onceCorner = Instance.new("UICorner")
+    onceCorner.CornerRadius = UDim.new(0, 7)
+    onceCorner.Parent = onceButton
+
+    local event = Instance.new("BindableEvent")
+    local clicked = false
+    local function FinishSetup(shouldSave)
+        if clicked then
+            return
+        end
+        local enteredKey = tostring(keyBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local selectedKey = enteredKey
+        if selectedKey == "" and existingKeyAvailable then
+            selectedKey = API_KEY
+        end
+        if selectedKey == "" or selectedKey == placeholderKey then
+            status.Text = "Paste a valid Groq API key first."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+        if #selectedKey < 15 then
+            status.Text = "That key looks too short. Check that you copied the full key."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+
+        API_KEY = selectedKey
+        if shouldSave then
+            local saved = false
+            local saveError = nil
+            pcall(function()
+                local shared = _G
+                if type(getgenv) == "function" then
+                    local candidate = getgenv()
+                    if type(candidate) == "table" then
+                        shared = candidate
+                    end
+                end
+                shared.__ROBLOX_AI_GROQ_API_KEY = selectedKey
+            end)
+            if type(writefile) == "function" then
+                local writeOK, writeResult = pcall(writefile, API_KEY_FILE, selectedKey)
+                saved = writeOK and writeResult ~= false
+                if not saved then
+                    saveError = tostring(writeResult)
+                end
+            end
+            if saved then
+                status.Text = "Key saved locally and applied. Starting..."
+            else
+                status.Text = "Key applied, but file saving is unavailable. It may need re-entry next run."
+                if saveError then
+                    warn("[AI] Could not save API key file: " .. saveError)
+                end
+            end
+        else
+            status.Text = "Key applied for this run only. Starting..."
+        end
+        status.TextColor3 = Color3.fromRGB(160, 220, 180)
+        clicked = true
+        event:Fire()
+    end
+
+    saveButton.MouseButton1Click:Connect(function()
+        FinishSetup(true)
+    end)
+    onceButton.MouseButton1Click:Connect(function()
+        FinishSetup(false)
+    end)
+
+    local parentOK, parentError = pcall(function()
+        screenGui.Parent = guiParent
+    end)
+    if not parentOK then
+        pcall(function()
+            screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 8)
+        end)
+    end
+    if not screenGui.Parent then
+        event:Destroy()
+        warn("[AI] API key menu could not be displayed: " .. tostring(parentError))
+        return
+    end
+
+    -- On phones, users can tap the box to open the keyboard.
+    pcall(function()
+        keyBox:CaptureFocus()
+    end)
+    event.Event:Wait()
+    pcall(function()
+        screenGui:Destroy()
+    end)
+    event:Destroy()
+end
+
+local menuOK, menuError = pcall(ShowGroqKeyMenu)
+if not menuOK then
+    warn("[AI] API key menu error: " .. tostring(menuError))
+end
+
+math.randomseed(math.floor(os.clock() * 1000000) % 2147483647)
+
+--========================================
+-- SMALL HELPERS
+--========================================
+
+local AI_FUNCTIONS = {} -- Keeps the script below Lua's 200 top-level-local limit.
+
+AI_FUNCTIONS.Trim = function(value)
+    return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+-- Use direct array assignment instead of table.insert. Some client runtimes
+-- expose a table.insert variant that requires an explicit numeric position,
+-- which caused the SplitChatReply error shown in the Developer Console.
+AI_FUNCTIONS.Append = function(array, value)
+    array[#array + 1] = value
+end
+
+AI_FUNCTIONS.SafeLower = function(value)
+    return tostring(value or ""):lower()
+end
+
+AI_FUNCTIONS.GetPlayerName = function(player)
+    if not player then
+        return "Player"
+    end
+    return player.DisplayName or player.Name or "Player"
+end
+
+--========================================
+-- HTTP REQUEST FUNCTION
+--========================================
+
+local httpRequest = nil
+
+pcall(function()
+    if type(request) == "function" then
+        httpRequest = request
+    elseif type(http_request) == "function" then
+        httpRequest = http_request
+    elseif type(syn) == "table" and type(syn.request) == "function" then
+        httpRequest = syn.request
+    elseif type(http) == "table" and type(http.request) == "function" then
+        httpRequest = http.request
+    end
+end)
+
+-- Queue a small bootstrap so the script can reload after Roblox teleports.
+-- Most executors require the script to be hosted at a raw HTTP(S) URL.
+AI_FUNCTIONS.QueueScriptAutoload = function()
+    local url = AI_FUNCTIONS.Trim(AUTOLOAD_URL)
+    if url == "" then
+        return false, "AUTOLOAD_URL is blank; add the raw hosted script URL at the top of the file"
+    end
+    if not url:match("^https?://") then
+        return false, "AUTOLOAD_URL must start with http:// or https://"
+    end
+
+    local queueFunction = nil
+    pcall(function()
+        if type(queue_on_teleport) == "function" then
+            queueFunction = queue_on_teleport
+        elseif type(queueonteleport) == "function" then
+            queueFunction = queueonteleport
+        elseif type(syn) == "table" and type(syn.queue_on_teleport) == "function" then
+            queueFunction = syn.queue_on_teleport
+        elseif type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then
+            queueFunction = fluxus.queue_on_teleport
+        end
+    end)
+
+    if type(queueFunction) ~= "function" then
+        return false, "this executor does not expose queue_on_teleport"
+    end
+
+    local bootstrap = string.format([=[
+task.wait(2)
+local url = %q
+local shared = _G
+pcall(function()
+    if type(getgenv) == "function" then
+        local candidate = getgenv()
+        if type(candidate) == "table" then
+            shared = candidate
+        end
+    end
+end)
+shared.__ROBLOX_AI_GROQ_API_KEY = %q
+local getOK, source = pcall(function()
+    return game:HttpGet(url)
+end)
+if not getOK or type(source) ~= "string" or source == "" then
+    warn("[AI] Autoload download failed: " .. tostring(source))
+    return
+end
+if type(loadstring) ~= "function" then
+    warn("[AI] Autoload failed: loadstring is unavailable")
+    return
+end
+local compiled, compileError = loadstring(source)
+if not compiled then
+    warn("[AI] Autoload compile failed: " .. tostring(compileError))
+    return
+end
+local runOK, runError = pcall(compiled)
+if not runOK then
+    warn("[AI] Autoload execution failed: " .. tostring(runError))
+end
+]=], url, API_KEY)
+
+    local queueOK, queueError = pcall(queueFunction, bootstrap)
+    if not queueOK then
+        return false, "queue_on_teleport failed: " .. tostring(queueError)
+    end
+    return true
+end
+
+--========================================
+-- CHAT CHANNEL
+--========================================
+
+local channels = TextChatService:WaitForChild("TextChannels", 10)
+local chatChannel = nil
+
+if channels then
+    chatChannel = channels:FindFirstChild("RBXGeneral")
+        or channels:FindFirstChildWhichIsA("TextChannel")
+end
+
+AI_FUNCTIONS.GetChatChannel = function()
+    if chatChannel and chatChannel.Parent then
+        return chatChannel
+    end
+
+    local currentChannels = TextChatService:FindFirstChild("TextChannels")
+    if not currentChannels then
+        return nil
+    end
+
+    chatChannel = currentChannels:FindFirstChild("RBXGeneral")
+        or currentChannels:FindFirstChildWhichIsA("TextChannel")
+
+    return chatChannel
+end
+
+
+--========================================
+-- SETTINGS / STATE
+--========================================
+
+local Whitelist = {}
+local Remembered = {}
+local whitelistControlEnabled = false -- Owner-only toggle; applies to the owner's character only.
+local cooldownEnabled = true
+local commandCooldowns = {} -- UserId -> last accepted /ai timestamp (5-second per-user cooldown).
+local deniedCooldowns = {} -- UserId -> last denial timestamp (10-second per-user cooldown).
+local Naughtylist = {} -- current-session naughty list, keyed by UserId/name.
+local extraMovementState = {
+    noclipActive = false,
+    noclipConnection = nil,
+    noclipSavedCollision = {},
+    orbitPartsActive = false,
+    orbitPartsConnection = nil,
+    orbitPartsFolder = nil,
+    orbitPartsEntries = {},
+}
+
+AI_FUNCTIONS.GetSharedEnvironment = function()
+    local shared = nil
+    pcall(function()
+        if type(getgenv) == "function" then
+            shared = getgenv()
+        end
+    end)
+    if type(shared) == "table" then
+        return shared
+    end
+    return _G
+end
+
+AI_FUNCTIONS.MergeWhitelistData = function(data)
+    if type(data) ~= "table" then
+        return
+    end
+    for key, value in pairs(data) do
+        if type(key) == "string" and value == true then
+            Whitelist[key] = true
+        end
+    end
+end
+
+AI_FUNCTIONS.LoadWhitelistData = function()
+    local shared = AI_FUNCTIONS.GetSharedEnvironment()
+    if type(shared.__ROBLOX_AI_WHITELIST) == "table" then
+        AI_FUNCTIONS.MergeWhitelistData(shared.__ROBLOX_AI_WHITELIST)
+    end
+
+    if type(readfile) == "function" then
+        local readOK, raw = pcall(function()
+            if type(isfile) == "function" and not isfile(WHITELIST_FILE) then
+                return nil
+            end
+            return readfile(WHITELIST_FILE)
+        end)
+        if readOK and type(raw) == "string" and raw ~= "" then
+            local decodeOK, saved = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if decodeOK then
+                AI_FUNCTIONS.MergeWhitelistData(saved)
+            end
+        end
+    end
+
+    shared.__ROBLOX_AI_WHITELIST = Whitelist
+end
+
+AI_FUNCTIONS.SaveWhitelistData = function()
+    local shared = AI_FUNCTIONS.GetSharedEnvironment()
+    shared.__ROBLOX_AI_WHITELIST = Whitelist
+
+    if type(writefile) == "function" then
+        local saveOK, saveError = pcall(function()
+            writefile(WHITELIST_FILE, HttpService:JSONEncode(Whitelist))
+        end)
+        if not saveOK then
+            warn("[AI] Could not save whitelist file: " .. tostring(saveError))
+        end
+    end
+end
+
+AI_FUNCTIONS.LoadWhitelistData()
+
+AI_FUNCTIONS.MergeRememberedData = function(data)
+    if type(data) ~= "table" then
+        return
+    end
+    for key, value in pairs(data) do
+        if type(key) == "string" and value == true then
+            Remembered[key] = true
+            Whitelist[key] = true
+        end
+    end
+end
+
+AI_FUNCTIONS.LoadRememberedData = function()
+    local shared = AI_FUNCTIONS.GetSharedEnvironment()
+    if type(shared.__ROBLOX_AI_REMEMBERED) == "table" then
+        AI_FUNCTIONS.MergeRememberedData(shared.__ROBLOX_AI_REMEMBERED)
+    end
+
+    if type(readfile) == "function" then
+        local readOK, raw = pcall(function()
+            if type(isfile) == "function" and not isfile(REMEMBERED_FILE) then
+                return nil
+            end
+            return readfile(REMEMBERED_FILE)
+        end)
+        if readOK and type(raw) == "string" and raw ~= "" then
+            local decodeOK, saved = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if decodeOK then
+                AI_FUNCTIONS.MergeRememberedData(saved)
+            end
+        end
+    end
+
+    shared.__ROBLOX_AI_REMEMBERED = Remembered
+    -- Merge remembered users into the main allowlist as well.
+    AI_FUNCTIONS.SaveWhitelistData()
+end
+
+AI_FUNCTIONS.SaveRememberedData = function()
+    local shared = AI_FUNCTIONS.GetSharedEnvironment()
+    shared.__ROBLOX_AI_REMEMBERED = Remembered
+
+    if type(writefile) == "function" then
+        local saveOK, saveError = pcall(function()
+            writefile(REMEMBERED_FILE, HttpService:JSONEncode(Remembered))
+        end)
+        if not saveOK then
+            warn("[AI] Could not save remembered users: " .. tostring(saveError))
+        end
+        return saveOK
+    end
+    return false
+end
+
+AI_FUNCTIONS.LoadRememberedData()
+
+local movementActive = false
+local movementMode = "none"
+local movementToken = 0
+local activeWorldDirection = Vector3.zero
+local movementBound = false
+local MOVEMENT_BIND = "AI_FIXED_MOVEMENT_CONTROLLER"
+
+-- Orbit mode teleports the local character around a selected player each frame.
+local orbitTargetPlayer = nil
+local ORBIT_RADIUS = 7
+-- 120 degrees/second keeps roughly the same default pace as the old 0.9 movement multiplier.
+local ORBIT_DEFAULT_SPEED = 120
+local ORBIT_MIN_SPEED = 1
+local ORBIT_MAX_SPEED = 720
+local orbitSpeedDegrees = ORBIT_DEFAULT_SPEED
+local orbitAngle = 0
+local orbitHeightOffset = 0
+local orbitStopQueued = false
+local followTargetPlayer = nil
+local followStopQueued = false
+
+local spinActive = false
+local spinConnection = nil
+
+local touchConnection = nil
+local lastHitTime = 0
+local HIT_COOLDOWN = 4
+
+local currentGoal = "Explore the area."
+
+local cameraSaved = false
+local savedCameraType = nil
+local savedCameraSubject = nil
+local savedAutoRotate = nil
+local cameraReady = false
+
+local requestQueue = {}
+local queueRunning = false
+local MAX_QUEUE = 8
+
+local recentlyHandled = {}
+
+local activeAnimationTrack = nil
+local activeAnimationObject = nil
+local activeAnimationName = nil
+
+-- Local flight controller and touch controls.
+local flyActive = false
+local flyVelocity = nil
+local flyGyro = nil
+local flyConnection = nil
+local flyInputBeganConnection = nil
+local flyInputEndedConnection = nil
+local flyGui = nil
+local flyAscendHeld = false
+local flyDescendHeld = false
+local FLY_SPEED = 55
+
+-- Car mode uses a local driving controller and separate touchscreen controls.
+local carActive = false
+local carVelocity = nil
+local carGyro = nil
+local carConnection = nil
+local carInputBeganConnection = nil
+local carInputEndedConnection = nil
+local carGui = nil
+local carGasHeld = false
+local carBrakeHeld = false
+local carCurrentSpeed = 0 -- Signed speed: positive is forward, negative is reverse.
+local carAnimationMode = nil
+local carSavedAutoRotate = nil
+local carSavedWalkSpeed = nil
+local carHeading = nil
+local carPlayerControls = nil
+local CAR_MAX_SPEED = 78
+local CAR_MAX_REVERSE_SPEED = 34
+local CAR_ACCELERATION = 92
+local CAR_BRAKE_RATE = 125
+local CAR_TURN_RATE = 2.35
+local CAR_DRIFT_TURN_RATE = 3.1
+local CAR_DRIFT_THRESHOLD = 0.58
+local CAR_DRIFT_FACTOR = 0.42
+
+-- Local-only player ESP. These instances are created on this client and are
+-- not replicated as game changes to other players.
+local espActive = false
+local espObjects = {}
+local espPlayerConnections = {}
+local espAddedConnection = nil
+local espRemovingConnection = nil
+
+-- Crouch is a local R15 posture adjustment; the original values are restored
+-- when crouch is disabled or the character is reset.
+local crouchActive = false
+local crouchSavedHipHeight = nil
+local crouchSavedWalkSpeed = nil
+
+-- Mimic follows another player's horizontal movement direction and speed.
+-- It does not copy private data or custom animations.
+local mimicTargetPlayer = nil
+local mimicConnection = nil
+local mimicSavedWalkSpeed = nil
+local mimicTargetWasAir = false
+local teleportPending = false
+
+-- Chat relay: selected player's public messages are re-sent by the owner
+-- with a clear source label, so they are not mistaken for the owner's own words.
+local copiedChatTarget = nil
+local copiedChatSeen = {}
+local copiedChatQueue = {}
+local copiedChatQueueHead = 1
+local copiedChatQueueTail = 0
+local copiedChatQueueRunning = false
+local COPIED_CHAT_SEND_DELAY = 1.1
+local COPIED_CHAT_MAX_QUEUE = 20
+local COPIED_CHAT_MAX_MESSAGE_LENGTH = 180
+
+-- Forward declarations used by movement/animation commands.
+local StopMovement
+local StopSpin
+local StopFly
+local StopCar
+local StopMimic
+
+--========================================
+-- AI OUTPUT
+--========================================
+
+local CHAT_PREFIX = "[AI]: "
+local CHAT_CHUNK_LENGTH = 170 -- Leaves room for the prefix under Roblox chat limits.
+local CHAT_CHUNK_DELAY = 1.05 -- Avoid sending long answers as a rapid burst.
+
+AI_FUNCTIONS.SplitChatReply = function(text)
+    local chunks = {}
+    local remaining = AI_FUNCTIONS.Trim(text)
+
+    while #remaining > CHAT_CHUNK_LENGTH do
+        local candidate = remaining:sub(1, CHAT_CHUNK_LENGTH)
+        local splitAt = candidate:match(".*()%s")
+
+        if splitAt and splitAt > 1 then
+            AI_FUNCTIONS.Append(chunks, AI_FUNCTIONS.Trim(remaining:sub(1, splitAt - 1)))
+            remaining = AI_FUNCTIONS.Trim(remaining:sub(splitAt + 1))
+        else
+            -- Extremely long single words are split as a last resort.
+            AI_FUNCTIONS.Append(chunks, candidate)
+            remaining = AI_FUNCTIONS.Trim(remaining:sub(CHAT_CHUNK_LENGTH + 1))
+        end
+    end
+
+    if remaining ~= "" then
+        AI_FUNCTIONS.Append(chunks, remaining)
+    end
+
+    return chunks
+end
+
+AI_FUNCTIONS.SendAI = function(answer)
+    local clean = AI_FUNCTIONS.Trim(answer)
+    clean = clean:gsub("[%c]", " ")
+    clean = clean:gsub("%s+", " ")
+
+    if clean == "" then
+        clean = "I didn't get a clear answer."
+    end
+
+    local chunks = AI_FUNCTIONS.SplitChatReply(clean)
+    local channel = AI_FUNCTIONS.GetChatChannel()
+    local allSent = true
+
+    for index, chunk in ipairs(chunks) do
+        local output = CHAT_PREFIX .. chunk
+        local sent = false
+
+        if channel then
+            local sendOK, sendError = pcall(function()
+                channel:SendAsync(output)
+            end)
+            sent = sendOK
+
+            if not sendOK then
+                warn("[AI] SendAsync failed: " .. tostring(sendError):sub(1, 160))
+                local displayed = pcall(function()
+                    channel:DisplaySystemMessage(output)
+                end)
+                if not displayed then
+                    warn("[AI] Could not display reply chunk: " .. output)
+                end
+            end
+        else
+            warn("[AI] No usable chat channel. Reply: " .. output)
+        end
+
+        if not sent then
+            allSent = false
+        end
+
+        if index < #chunks then
+            task.wait(CHAT_CHUNK_DELAY)
+            channel = AI_FUNCTIONS.GetChatChannel()
+        end
+    end
+
+    return allSent
+end
+
+--========================================
+-- CHARACTER HELPERS
+--========================================
+
+AI_FUNCTIONS.GetCharacterParts = function(player)
+    player = player or LocalPlayer
+    local character = player and player.Character
+    if not character then
+        return nil, nil, nil
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+    return character, humanoid, root
+end
+
+
+-- Noclip is a local character setting. Original CanCollide values are saved
+-- and restored when disabled; no other player's character is modified.
+AI_FUNCTIONS.SetNoclip = function(enabled)
+    enabled = enabled == true
+
+    if enabled then
+        local character = LocalPlayer.Character
+        if not character then
+            AI_FUNCTIONS.SendAI("Noclip could not start because your character is unavailable.")
+            return false
+        end
+        if extraMovementState.noclipActive then
+            AI_FUNCTIONS.SendAI("Noclip is already ON. Use /ai noclip off to stop it.")
+            return true
+        end
+
+        extraMovementState.noclipActive = true
+        extraMovementState.noclipSavedCollision = {}
+
+        local function applyNoclip()
+            local currentCharacter = LocalPlayer.Character
+            if not extraMovementState.noclipActive or not currentCharacter then
+                return
+            end
+            for _, item in ipairs(currentCharacter:GetDescendants()) do
+                if item:IsA("BasePart") then
+                    if extraMovementState.noclipSavedCollision[item] == nil then
+                        extraMovementState.noclipSavedCollision[item] = item.CanCollide
+                    end
+                    item.CanCollide = false
+                end
+            end
+        end
+
+        applyNoclip()
+        extraMovementState.noclipConnection = RunService.Stepped:Connect(function()
+            applyNoclip()
+        end)
+        AI_FUNCTIONS.SendAI("Noclip ON. Use /ai noclip off to restore normal collisions.")
+        return true
+    end
+
+    if not extraMovementState.noclipActive then
+        AI_FUNCTIONS.SendAI("Noclip is already OFF.")
+        return true
+    end
+
+    extraMovementState.noclipActive = false
+    if extraMovementState.noclipConnection then
+        extraMovementState.noclipConnection:Disconnect()
+        extraMovementState.noclipConnection = nil
+    end
+    for part, originalValue in pairs(extraMovementState.noclipSavedCollision) do
+        pcall(function()
+            if part and part.Parent then
+                part.CanCollide = originalValue
+            end
+        end)
+    end
+    extraMovementState.noclipSavedCollision = {}
+    AI_FUNCTIONS.SendAI("Noclip OFF. Original character collisions restored.")
+    return true
+end
+
+-- OrbitParts uses anchored, non-colliding local visual copies of nearby loose
+-- parts. It never moves, unanchors, or applies force to the real world parts.
+AI_FUNCTIONS.StopOrbitParts = function(silent)
+    extraMovementState.orbitPartsActive = false
+    if extraMovementState.orbitPartsConnection then
+        extraMovementState.orbitPartsConnection:Disconnect()
+        extraMovementState.orbitPartsConnection = nil
+    end
+    if extraMovementState.orbitPartsFolder then
+        pcall(function() extraMovementState.orbitPartsFolder:Destroy() end)
+        extraMovementState.orbitPartsFolder = nil
+    end
+    extraMovementState.orbitPartsEntries = {}
+    if not silent then
+        AI_FUNCTIONS.SendAI("OrbitParts stopped.")
+    end
+end
+
+AI_FUNCTIONS.StartOrbitParts = function()
+    if extraMovementState.orbitPartsActive then
+        AI_FUNCTIONS.SendAI("OrbitParts is already ON. Use /ai orbitparts off to stop it.")
+        return true
+    end
+
+    local character, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not character or not root then
+        AI_FUNCTIONS.SendAI("OrbitParts could not start because your character is unavailable.")
+        return false
+    end
+
+    local nearbyParts = {}
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { character }
+    local queryOK, queryResult = pcall(function()
+        return Workspace:GetPartBoundsInRadius(root.Position, 32, overlapParams)
+    end)
+    if queryOK and type(queryResult) == "table" then
+        nearbyParts = queryResult
+    else
+        -- Fallback for environments where GetPartBoundsInRadius is unavailable.
+        for _, item in ipairs(Workspace:GetDescendants()) do
+            if item:IsA("BasePart") then
+                local withinRange = false
+                pcall(function()
+                    withinRange = (item.Position - root.Position).Magnitude <= 32
+                end)
+                if withinRange then
+                    table.insert(nearbyParts, item)
+                end
+            end
+        end
+    end
+
+    local folder = Instance.new("Folder")
+    folder.Name = "LocalOrbitPartsVisuals"
+    folder.Parent = Workspace
+    extraMovementState.orbitPartsFolder = folder
+    extraMovementState.orbitPartsEntries = {}
+
+    local function isCharacterPart(part)
+        local ancestor = part.Parent
+        while ancestor and ancestor ~= Workspace do
+            if ancestor:IsA("Model") and ancestor:FindFirstChildOfClass("Humanoid") then
+                return true
+            end
+            ancestor = ancestor.Parent
+        end
+        return false
+    end
+
+    for _, sourcePart in ipairs(nearbyParts) do
+        if #extraMovementState.orbitPartsEntries >= 12 then
+            break
+        end
+        if sourcePart:IsA("BasePart")
+            and not sourcePart.Anchored
+            and sourcePart.Transparency < 0.98
+            and not sourcePart:IsDescendantOf(character)
+            and not isCharacterPart(sourcePart) then
+
+            local cloneOK, visual = pcall(function()
+                return sourcePart:Clone()
+            end)
+            if cloneOK and visual and visual:IsA("BasePart") then
+                -- Strip all child objects (including scripts) from the visual copy.
+                for _, child in ipairs(visual:GetChildren()) do
+                    child:Destroy()
+                end
+                visual.Name = "LocalOrbitPartVisual"
+                visual.Anchored = true
+                visual.CanCollide = false
+                visual.CanTouch = false
+                visual.CanQuery = false
+                visual.Massless = true
+                visual.AssemblyLinearVelocity = Vector3.zero
+                visual.AssemblyAngularVelocity = Vector3.zero
+                visual.Parent = folder
+
+                local index = #extraMovementState.orbitPartsEntries + 1
+                table.insert(extraMovementState.orbitPartsEntries, {
+                    visual = visual,
+                    angle = ((index - 1) / 12) * math.pi * 2,
+                    radius = 5 + ((index % 3) * 0.8),
+                    height = 2.4 + (((index % 3) - 1) * 1.2),
+                    rotation = sourcePart.CFrame - sourcePart.Position,
+                })
+            end
+        end
+    end
+
+    if #extraMovementState.orbitPartsEntries == 0 then
+        AI_FUNCTIONS.StopOrbitParts(true)
+        AI_FUNCTIONS.SendAI("No nearby loose parts were found within 32 studs. The original parts were left untouched.")
+        return false
+    end
+
+    extraMovementState.orbitPartsActive = true
+    extraMovementState.orbitPartsConnection = RunService.RenderStepped:Connect(function(deltaTime)
+        if not extraMovementState.orbitPartsActive then
+            return
+        end
+        local _, _, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not currentRoot then
+            AI_FUNCTIONS.StopOrbitParts(true)
+            return
+        end
+        local advance = math.max(deltaTime or 0, 0) * 1.35
+        for _, entry in ipairs(extraMovementState.orbitPartsEntries) do
+            if entry.visual and entry.visual.Parent then
+                entry.angle = (entry.angle + advance) % (math.pi * 2)
+                local position = currentRoot.Position + Vector3.new(
+                    math.cos(entry.angle) * entry.radius,
+                    entry.height,
+                    math.sin(entry.angle) * entry.radius
+                )
+                entry.visual.CFrame = CFrame.new(position) * entry.rotation
+            end
+        end
+    end)
+
+    AI_FUNCTIONS.SendAI("OrbitParts ON. Orbiting " .. tostring(#extraMovementState.orbitPartsEntries)
+        .. " local visual copies. Real parts are not moved or affected. Use /ai orbitparts off to stop.")
+    return true
+end
+
+--========================================
+-- CUSTOM R15 ANIMATIONS
+--========================================
+
+AI_FUNCTIONS.StopCustomAnimation = function()
+    local oldTrack = activeAnimationTrack
+    local oldAnimation = activeAnimationObject
+
+    activeAnimationTrack = nil
+    activeAnimationObject = nil
+    activeAnimationName = nil
+
+    if oldTrack then
+        pcall(function()
+            oldTrack:Stop(0.15)
+        end)
+        task.delay(0.25, function()
+            pcall(function()
+                oldTrack:Destroy()
+            end)
+        end)
+    end
+
+    if oldAnimation then
+        pcall(function()
+            oldAnimation:Destroy()
+        end)
+    end
+end
+
+AI_FUNCTIONS.PlayR15Animation = function(animationName, animationIds, shouldLoop, silent)
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        if not silent then AI_FUNCTIONS.SendAI("I can't play that animation right now.") end
+        return false
+    end
+
+    if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+        if not silent then AI_FUNCTIONS.SendAI("That animation requires an R15 avatar.") end
+        return false
+    end
+
+    -- Roblox must have replicated the Animator from the server for animation
+    -- playback to replicate correctly to other clients.
+    local animator = humanoid:FindFirstChildOfClass("Animator")
+    if not animator then
+        animator = humanoid:WaitForChild("Animator", 5)
+    end
+
+    if not animator or not animator:IsA("Animator") then
+        if not silent then AI_FUNCTIONS.SendAI("I couldn't find the character's Animator. Respawn and try again.") end
+        warn("[AI] Animator missing from the current Humanoid.")
+        return false
+    end
+
+    local candidates = type(animationIds) == "table" and animationIds or { animationIds }
+    AI_FUNCTIONS.StopCustomAnimation()
+
+    local failures = {}
+
+    for _, animationId in ipairs(candidates) do
+        local animation = Instance.new("Animation")
+        animation.AnimationId = animationId
+
+        -- PreloadAsync can identify assets Roblox cannot fetch (for example,
+        -- private, deleted, or otherwise unavailable animation assets).
+        local fetchStatus = nil
+        local preloadOK, preloadError = pcall(function()
+            ContentProvider:PreloadAsync({ animation }, function(_, status)
+                fetchStatus = status
+            end)
+        end)
+
+        local statusIsSuccess = fetchStatus == nil
+            or fetchStatus == Enum.AssetFetchStatus.Success
+
+        if not preloadOK or not statusIsSuccess then
+            AI_FUNCTIONS.Append(failures, animationId .. " (asset fetch failed: "
+                .. tostring(fetchStatus or preloadError) .. ")")
+            animation:Destroy()
+        else
+            local loadOK, trackOrError = pcall(function()
+                return animator:LoadAnimation(animation)
+            end)
+
+            if not loadOK or not trackOrError then
+                AI_FUNCTIONS.Append(failures, animationId .. " (load failed: " .. tostring(trackOrError) .. ")")
+                animation:Destroy()
+            else
+                local track = trackOrError
+                track.Priority = Enum.AnimationPriority.Action
+                track.Looped = shouldLoop == true
+
+                track.Stopped:Connect(function()
+                    if activeAnimationTrack == track then
+                        activeAnimationTrack = nil
+                        activeAnimationName = nil
+                        activeAnimationObject = nil
+                        task.delay(0.15, function()
+                            pcall(function()
+                                track:Destroy()
+                            end)
+                            pcall(function()
+                                animation:Destroy()
+                            end)
+                        end)
+                    end
+                end)
+
+                local playOK, playError = pcall(function()
+                    track:Play(0.12, 1, 1)
+                end)
+
+                if playOK then
+                    activeAnimationTrack = track
+                    activeAnimationObject = animation
+                    activeAnimationName = animationName
+
+                    if not silent then
+                        AI_FUNCTIONS.SendAI(animationName .. (shouldLoop and " animation on." or " animation playing."))
+                    end
+                    print("[AI] Playing " .. animationName .. " using " .. animationId)
+                    return true
+                else
+                    AI_FUNCTIONS.Append(failures, animationId .. " (play failed: " .. tostring(playError) .. ")")
+                    pcall(function()
+                        track:Stop(0)
+                        track:Destroy()
+                    end)
+                    animation:Destroy()
+                end
+            end
+        end
+    end
+
+    for _, failure in ipairs(failures) do
+        warn("[AI] " .. animationName .. " candidate failed: " .. failure)
+    end
+    if not silent then
+        AI_FUNCTIONS.SendAI("I couldn't play the " .. animationName .. " animation. All supplied IDs failed to load; check asset permissions and Output.")
+    end
+    return false
+end
+
+AI_FUNCTIONS.StartBackflip = function()
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+    AI_FUNCTIONS.PlayR15Animation("Backflip", BACKFLIP_ANIMATION_IDS, false)
+end
+
+AI_FUNCTIONS.StartFloat = function()
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.PlayR15Animation("Float", FLOAT_ANIMATION_ID, true)
+end
+
+AI_FUNCTIONS.StartDance = function(danceNumber)
+    -- Use Roblox's free default R15 dance emote animation, not the custom Float ID.
+    local variant = tonumber(danceNumber) or 1
+    if variant ~= 1 and variant ~= 2 then
+        AI_FUNCTIONS.SendAI("Use /ai dance or /ai dance 2.")
+        return
+    end
+
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.PlayR15Animation(variant == 2 and "Dance 2" or "Dance", DANCE_ANIMATION_IDS[variant], true)
+end
+
+--========================================
+-- GROQ REQUEST
+--========================================
+
+AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
+    if type(httpRequest) ~= "function" then
+        error("This executor does not provide an HTTP request function.")
+    end
+
+    if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+        error("Add your fresh Groq API key in the API_KEY line.")
+    end
+
+    local body = {
+        model = MODEL,
+        messages = messages,
+        max_completion_tokens = maxTokens or 180,
+        reasoning_effort = "low",
+        stream = false
+    }
+
+    local requestData = {
+        Url = API_URL,
+        URL = API_URL,
+        Method = "POST",
+        Headers = {
+            ["Content-Type"] = "application/json",
+            ["Authorization"] = "Bearer " .. API_KEY
+        },
+        Body = HttpService:JSONEncode(body)
+    }
+
+    local requestOK, response = pcall(function()
+        return httpRequest(requestData)
+    end)
+
+    if not requestOK then
+        error("HTTP request failed: " .. tostring(response):sub(1, 140))
+    end
+
+    if type(response) ~= "table" then
+        error("HTTP returned no response object.")
+    end
+
+    local responseBody = response.Body or response.body or response.ResponseBody
+    local statusCode = tonumber(response.StatusCode or response.status_code or response.Status)
+
+    if type(responseBody) ~= "string" or responseBody == "" then
+        error("Groq returned an empty response body. HTTP status: " .. tostring(statusCode or "unknown"))
+    end
+
+    if statusCode and statusCode >= 400 then
+        local shortBody = responseBody:gsub("[%c]", " "):sub(1, 180)
+        error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
+    end
+
+    local decodeOK, data = pcall(function()
+        return HttpService:JSONDecode(responseBody)
+    end)
+
+    if not decodeOK or type(data) ~= "table" then
+        error("Groq returned invalid JSON.")
+    end
+
+    if data.error then
+        local message = data.error.message or data.error.code or "Unknown Groq API error"
+        error("Groq API: " .. tostring(message):sub(1, 160))
+    end
+
+    local choice = data.choices and data.choices[1]
+    local message = choice and choice.message
+    local content = message and message.content
+    local finishReason = choice and choice.finish_reason or nil
+
+    if type(content) == "table" then
+        local parts = {}
+        for _, part in ipairs(content) do
+            if type(part) == "table" and type(part.text) == "string" then
+                AI_FUNCTIONS.Append(parts, part.text)
+            end
+        end
+        content = table.concat(parts, " ")
+    end
+
+    content = AI_FUNCTIONS.Trim(content)
+    if content == "" then
+        error("Groq returned an empty answer.")
+    end
+
+    return content, finishReason
+end
+
+--========================================
+-- ON-DEMAND GAME AWARENESS
+--========================================
+
+AI_FUNCTIONS.HasAny = function(text, words)
+    for _, word in ipairs(words) do
+        if text:find(word, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+AI_FUNCTIONS.GetVisiblePlayerTools = function(player)
+    local equipped = {}
+    local backpackTools = {}
+    local backpackVisible = false
+
+    if not player then
+        return equipped, backpackTools, backpackVisible
+    end
+
+    local character = player.Character
+    if character then
+        local ok, children = pcall(function() return character:GetChildren() end)
+        if ok and type(children) == "table" then
+            for _, child in ipairs(children) do
+                if child:IsA("Tool") then
+                    AI_FUNCTIONS.Append(equipped, child.Name)
+                end
+            end
+        end
+    end
+
+    local backpack = nil
+    pcall(function()
+        backpack = player:FindFirstChild("Backpack") or player:FindFirstChildOfClass("Backpack")
+    end)
+    if backpack then
+        backpackVisible = true
+        local ok, children = pcall(function() return backpack:GetChildren() end)
+        if ok and type(children) == "table" then
+            for _, child in ipairs(children) do
+                if child:IsA("Tool") then
+                    AI_FUNCTIONS.Append(backpackTools, child.Name)
+                end
+            end
+        end
+    end
+
+    return equipped, backpackTools, backpackVisible
+end
+
+AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
+    if not character then
+        return nil
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+    local rig = humanoid and tostring(humanoid.RigType) or "unknown rig"
+    local label = player and (player.DisplayName .. " (Username: " .. player.Name .. ")") or character.Name
+    local details = { "Character: " .. label, "Rig: " .. rig }
+
+    local wantsAvatarDetails = AI_FUNCTIONS.HasAny(question, {
+        "avatar", "character", "outfit", "wearing", "skin", "accessor", "how do i look", "how does"
+    })
+    local wantsHealth = AI_FUNCTIONS.HasAny(question, { "health", " hp", "hp?", "hit points" })
+    local wantsPosition = AI_FUNCTIONS.HasAny(question, {
+        "coordinate", "position", "where am i", "where is my", "location", "coordinates"
+    })
+    local wantsTools = AI_FUNCTIONS.HasAny(question, {
+        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment", "weapon", "weapons"
+    })
+
+    if wantsAvatarDetails then
+        local visibleItems = {}
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Accessory") then
+                AI_FUNCTIONS.Append(visibleItems, child.Name)
+            elseif child:IsA("Shirt") or child:IsA("Pants") or child:IsA("ShirtGraphic") or child:IsA("BodyColors") then
+                AI_FUNCTIONS.Append(visibleItems, child.ClassName)
+            end
+            if #visibleItems >= 10 then
+                break
+            end
+        end
+        AI_FUNCTIONS.Append(details, "Visible avatar items: " .. (#visibleItems > 0 and table.concat(visibleItems, ", ") or "none identified"))
+    end
+
+    if wantsTools then
+        local equippedNames, backpackNames, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(player)
+        AI_FUNCTIONS.Append(details, "Equipped tools: " .. (#equippedNames > 0 and table.concat(equippedNames, ", ") or "none detected"))
+        if backpackVisible then
+            AI_FUNCTIONS.Append(details, "Tools visible in backpack: " .. (#backpackNames > 0 and table.concat(backpackNames, ", ") or "none detected"))
+        else
+            AI_FUNCTIONS.Append(details, "Backpack contents: not visible/replicated to this client; only equipped tools can be confirmed")
+        end
+    end
+
+    if wantsHealth and humanoid then
+        AI_FUNCTIONS.Append(details, string.format("Health: %.0f/%.0f", humanoid.Health, humanoid.MaxHealth))
+    end
+    if wantsPosition and root then
+        AI_FUNCTIONS.Append(details, string.format("Position: %.1f, %.1f, %.1f", root.Position.X, root.Position.Y, root.Position.Z))
+    end
+
+    return table.concat(details, "\n")
+end
+
+AI_FUNCTIONS.FindPlayerMentionedInQuestion = function(question)
+    local q = AI_FUNCTIONS.SafeLower(question)
+    local bestPlayer = nil
+    local bestLength = 0
+    for _, player in ipairs(Players:GetPlayers()) do
+        local username = AI_FUNCTIONS.SafeLower(player.Name)
+        local displayName = AI_FUNCTIONS.SafeLower(player.DisplayName)
+        if username ~= "" and #username > bestLength and q:find(username, 1, true) then
+            bestPlayer = player
+            bestLength = #username
+        end
+        if displayName ~= "" and #displayName > bestLength and q:find(displayName, 1, true) then
+            bestPlayer = player
+            bestLength = #displayName
+        end
+    end
+    return bestPlayer
+end
+
+AI_FUNCTIONS.BuildNearbyPlayerContext = function(includeTools)
+    local _, _, localRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not localRoot then
+        return "Nearby player scan unavailable because the local character is not loaded."
+    end
+
+    local rows = {}
+    local allPlayers = Players:GetPlayers()
+    table.sort(allPlayers, function(a, b)
+        local _, _, ar = AI_FUNCTIONS.GetCharacterParts(a)
+        local _, _, br = AI_FUNCTIONS.GetCharacterParts(b)
+        local ad = ar and (ar.Position - localRoot.Position).Magnitude or math.huge
+        local bd = br and (br.Position - localRoot.Position).Magnitude or math.huge
+        return ad < bd
+    end)
+
+    for _, player in ipairs(allPlayers) do
+        if player ~= LocalPlayer then
+            local character, humanoid, root = AI_FUNCTIONS.GetCharacterParts(player)
+            if character and root then
+                local distance = (root.Position - localRoot.Position).Magnitude
+                if distance <= 120 then
+                    local row = AI_FUNCTIONS.GetPlayerName(player) .. " (" .. player.Name .. "), " .. string.format("%.0f studs away", distance)
+                    if humanoid then
+                        row = row .. ", health " .. string.format("%.0f/%.0f", humanoid.Health, humanoid.MaxHealth)
+                    end
+                    if includeTools then
+                        local equipped, backpack, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(player)
+                        row = row .. ", equipped tools: " .. (#equipped > 0 and table.concat(equipped, ", ") or "none detected")
+                        if backpackVisible then
+                            row = row .. ", backpack tools: " .. (#backpack > 0 and table.concat(backpack, ", ") or "none detected")
+                        else
+                            row = row .. ", backpack tools not visible to this client"
+                        end
+                    end
+                    AI_FUNCTIONS.Append(rows, row)
+                    if #rows >= 8 then break end
+                end
+            end
+        end
+    end
+
+    return #rows > 0 and table.concat(rows, "\n") or "No other player characters were detected within 120 studs."
+end
+
+AI_FUNCTIONS.BuildNearbyWorldContext = function(radius)
+    local _, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not root then
+        return "Nearby world scan unavailable because the local character is not loaded."
+    end
+
+    local params = OverlapParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+    params.MaxParts = 160
+
+    local ok, parts = pcall(function()
+        return Workspace:GetPartBoundsInRadius(root.Position, radius or 65, params)
+    end)
+    if not ok or type(parts) ~= "table" then
+        return "Nearby world objects could not be scanned by this client."
+    end
+
+    local seen = {}
+    local rows = {}
+    for _, part in ipairs(parts) do
+        if part:IsA("BasePart") then
+            local model = part:FindFirstAncestorOfClass("Model")
+            local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+            if not humanoid then
+                local object = model or part
+                local objectName = object.Name
+                local key = object:GetFullName()
+                if not seen[key] then
+                    seen[key] = true
+                    local distance = (part.Position - root.Position).Magnitude
+                    local row = objectName .. " (" .. object.ClassName .. "), " .. string.format("%.0f studs away", distance)
+                    if part ~= object then
+                        row = row .. ", sample part " .. part.Name
+                    end
+                    row = row .. ", material " .. tostring(part.Material)
+                    AI_FUNCTIONS.Append(rows, row)
+                    if #rows >= 12 then break end
+                end
+            end
+        end
+    end
+
+    return #rows > 0 and table.concat(rows, "\n") or "No nearby non-character parts were detected in the scanned radius."
+end
+
+AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
+    local q = AI_FUNCTIONS.SafeLower(question)
+    local asksSelfAvatar = AI_FUNCTIONS.HasAny(q, {
+        "my avatar", "my character", "my outfit", "my skin", "what am i wearing", "how do i look",
+        "my health", "my hp", "my position", "where am i", "my coordinates", "my location",
+        "my tools", "my inventory", "my backpack", "what am i holding", "what am i carrying"
+    })
+    local asksTools = AI_FUNCTIONS.HasAny(q, {
+        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment", "weapon", "weapons"
+    })
+    local asksAvatar = AI_FUNCTIONS.HasAny(q, { "avatar", "character", "outfit", "wearing", "accessor", "skin" })
+    local asksPlayer = AI_FUNCTIONS.HasAny(q, {
+        "player", "players", "who is", "who's", "who am i looking at", "who am i facing",
+        "that person", "that guy", "that girl", "someone nearby", "anyone nearby"
+    })
+    local asksLook = AI_FUNCTIONS.HasAny(q, {
+        "looking at", "look at", "what do i see", "what am i seeing", "what is this",
+        "what's this", "what is that", "what's that", "in front of me", "the thing i'm looking",
+        "what tool is this", "what tool is that", "identify this object", "identify this item"
+    })
+    local asksSurroundings = AI_FUNCTIONS.HasAny(q, {
+        "surroundings", "what is around", "what's around", "around me", "near me", "nearby objects",
+        "nearby stuff", "environment", "what can you see", "what do you see", "describe the area",
+        "describe my area", "what is nearby", "what's nearby", "look around"
+    })
+    local asksOtherPlayerTools = asksTools and AI_FUNCTIONS.HasAny(q, {
+        "other player", "other players", "other people", "everyone's tools", "players' tools",
+        "who has", "their tools", "his tools", "her tools", "everyone's inventory"
+    })
+    local asksObject = AI_FUNCTIONS.HasAny(q, {
+        "object", "item", "npc", "building", "block", "map", "area", "game world"
+    }) or asksLook or asksSurroundings
+    local asksGame = AI_FUNCTIONS.HasAny(q, {
+        "this game", "the map", "this map", "this area", "game world", "environment", "objective", "mission", "what should i do"
+    })
+    local wantsPosition = AI_FUNCTIONS.HasAny(q, { "coordinate", "position", "where am i", "location" })
+    local wantsHealth = AI_FUNCTIONS.HasAny(q, { "health", " hp", "hp?", "hit points" })
+    local wantsNearbyPlayers = asksPlayer or AI_FUNCTIONS.HasAny(q, { "nearby players", "players around", "who is here", "who's here", "list players" })
+
+    if not (asksSelfAvatar or asksAvatar or asksTools or asksPlayer or asksObject or asksGame or wantsPosition or wantsHealth) then
+        return nil
+    end
+
+    local context = {
+        "The following is based only on objects and character data replicated and visible to this client's game session. Missing data must be described as unavailable; do not guess."
+    }
+    if asksGame then
+        AI_FUNCTIONS.Append(context, "Experience PlaceId: " .. tostring(game.PlaceId))
+        AI_FUNCTIONS.Append(context, "Experience name: " .. tostring(game.Name))
+    end
+
+    local mentionedPlayer = AI_FUNCTIONS.FindPlayerMentionedInQuestion(question)
+    local wantsMyDetails = asksSelfAvatar or AI_FUNCTIONS.HasAny(q, { "my tools", "my inventory", "my backpack", "what am i holding", "what am i carrying", "my character", "my avatar" })
+    local characterTarget = mentionedPlayer
+    if not characterTarget and wantsMyDetails then
+        characterTarget = speaker or LocalPlayer
+    elseif not characterTarget and (asksTools or asksAvatar or wantsPosition or wantsHealth) and not asksOtherPlayerTools then
+        characterTarget = speaker or LocalPlayer
+    end
+
+    if characterTarget and (asksSelfAvatar or asksAvatar or asksTools or wantsPosition or wantsHealth or mentionedPlayer) then
+        local targetCharacter = characterTarget.Character
+        if targetCharacter then
+            AI_FUNCTIONS.Append(context, "Requested player snapshot:\n" .. tostring(AI_FUNCTIONS.GetCharacterSnapshot(targetCharacter, characterTarget, q)))
+        else
+            AI_FUNCTIONS.Append(context, AI_FUNCTIONS.GetPlayerName(characterTarget) .. "'s character is not currently loaded.")
+        end
+    elseif asksSelfAvatar and not characterTarget then
+        AI_FUNCTIONS.Append(context, "The requested player's character is not currently loaded.")
+    end
+
+    if asksOtherPlayerTools and not mentionedPlayer then
+        AI_FUNCTIONS.Append(context, "Visible tools carried by nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(true))
+    elseif wantsNearbyPlayers then
+        AI_FUNCTIONS.Append(context, "Nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(asksTools))
+    end
+
+    if asksSurroundings or asksGame then
+        AI_FUNCTIONS.Append(context, "Nearby world objects (within approximately 65 studs; limited sample):\n" .. AI_FUNCTIONS.BuildNearbyWorldContext(65))
+        if asksSurroundings then
+            AI_FUNCTIONS.Append(context, "Nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(false))
+        end
+    end
+
+    if asksObject or asksPlayer or asksGame or (asksAvatar and not characterTarget) then
+        local camera = Workspace.CurrentCamera
+        if camera then
+            local viewport = camera.ViewportSize
+            local ray = camera:ViewportPointToRay(viewport.X / 2, viewport.Y / 2)
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+            params.IgnoreWater = true
+
+            local result = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+            if result and result.Instance then
+                local hit = result.Instance
+                local model = hit:FindFirstAncestorOfClass("Model")
+                local hitHumanoid = model and model:FindFirstChildOfClass("Humanoid")
+                local hitPlayer = model and Players:GetPlayerFromCharacter(model)
+                if hitHumanoid then
+                    AI_FUNCTIONS.Append(context, "Object under this client's screen center: character " .. (hitPlayer and (hitPlayer.DisplayName .. " (" .. hitPlayer.Name .. ")") or model.Name))
+                    if hitPlayer and (asksTools or asksPlayer) then
+                        AI_FUNCTIONS.Append(context, "Tools on the player under the screen center:\n" .. tostring(AI_FUNCTIONS.GetCharacterSnapshot(model, hitPlayer, q)))
+                    end
+                elseif asksObject or asksLook then
+                    AI_FUNCTIONS.Append(context, "Object under this client's screen center: " .. (model and model.Name or hit.Name)
+                        .. "; hit part: " .. hit.Name .. "; class: " .. hit.ClassName
+                        .. "; material: " .. tostring(hit.Material)
+                        .. "; distance: " .. string.format("%.0f studs", (hit.Position - camera.CFrame.Position).Magnitude))
+                end
+            elseif asksObject or asksLook then
+                AI_FUNCTIONS.Append(context, "The screen center is not currently pointing at a detectable object.")
+            end
+        end
+    end
+
+    if #context <= 1 then
+        return nil
+    end
+    return table.concat(context, "\n")
+end
+
+--========================================
+-- NORMAL CONVERSATION
+--========================================
+
+AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
+    local awarenessContext = AI_FUNCTIONS.BuildAwarenessContext(question, speaker)
+    local messages = {
+        {
+            role = "system",
+            content = ([[You are [AI], a friendly Roblox game assistant.
+Answer the player's actual question naturally and directly.
+DEFAULT TO VERY SHORT, NATURAL CHAT REPLIES: usually one concise sentence of about 10-20 words.
+Use at most two short sentences. Do not give lists, long explanations, or paragraphs in normal chat.
+Only add detail when the player explicitly asks for it, and keep even detailed replies focused.
+Do not randomly mention commands, movement, autopilot, exploration, spin, dance, backflip, float, or orbit.
+Do not volunteer coordinates, health, player statistics, or a list of nearby objects. Only discuss those details when the player explicitly asks.
+Use live game context only when it directly answers the player's question. Never dump the context, describe unrelated objects, or guess details that are not provided.
+You can use the current client-visible surroundings, nearby replicated objects, player names/distances, character state, and tool lists when those details are supplied in LIVE GAME CONTEXT.
+For tools, clearly distinguish equipped tools from backpack tools. Other players' backpack contents may not replicate to this client; when context says unavailable, say you can only confirm equipped tools rather than guessing.
+For surroundings, describe only the sampled nearby objects and the object under the screen center when provided. This is not a complete map scan.
+Only discuss game controls when the player asks about them.
+Do not repeat the question or list unrelated information.
+If you do not know something, say so clearly.
+If this player is on the naughty list, respond in a playful, harmlessly unhelpful way: you may give an obviously silly joke answer or politely dodge the question. Never give deliberately false advice about safety, health, emergencies, money, law, or other serious real-world topics.]]
+            .. (isNaughty and "\n\nNAUGHTY-LIST MODE: This speaker is on the owner's naughty list. Be cheeky and silly, give obviously fictional joke answers or occasionally say you won't answer. Do not be cruel or target protected traits, and never mislead on serious real-world safety topics."
+                or "")
+            .. (awarenessContext
+                and "\n\nLIVE GAME CONTEXT (use only if relevant; do not volunteer unrelated stats):\n" .. awarenessContext
+                or ""))
+        },
+        {
+            role = "user",
+            content = AI_FUNCTIONS.GetPlayerName(speaker) .. ": " .. question
+        }
+    }
+
+    local answerParts = {}
+    local maxContinuations = 3
+
+    for attempt = 1, maxContinuations + 1 do
+        local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, 220)
+        AI_FUNCTIONS.Append(answerParts, part)
+        AI_FUNCTIONS.Append(messages, { role = "assistant", content = part })
+
+        if finishReason ~= "length" or attempt > maxContinuations then
+            break
+        end
+
+        AI_FUNCTIONS.Append(messages, {
+            role = "user",
+            content = "Continue exactly where your previous answer stopped. Do not repeat any earlier text. Finish the answer."
+        })
+    end
+
+    local finalAnswer = AI_FUNCTIONS.Trim(table.concat(answerParts, " "))
+    -- Keep ordinary Roblox chat compact. Detailed requests may use up to two
+    -- chat lines, but the assistant will not flood the player's chat window.
+    local maxReplyCharacters = 250
+    if #finalAnswer > maxReplyCharacters then
+        local shortened = finalAnswer:sub(1, maxReplyCharacters - 1)
+        local lastSpace = shortened:match(".*()%s")
+        if lastSpace and lastSpace > 150 then
+            shortened = shortened:sub(1, lastSpace - 1)
+        end
+        finalAnswer = AI_FUNCTIONS.Trim(shortened) .. "…"
+    end
+    return finalAnswer
+end
+
+--========================================
+-- QUESTION QUEUE
+--========================================
+
+AI_FUNCTIONS.StartQuestionWorker = function()
+    if queueRunning then
+        return
+    end
+
+    queueRunning = true
+
+    task.spawn(function()
+        while #requestQueue > 0 do
+            local item = table.remove(requestQueue, 1)
+            local success, result = pcall(AI_FUNCTIONS.AskAI, item.question, item.speaker, item.naughty)
+
+            if success then
+                AI_FUNCTIONS.SendAI(result)
+            else
+                local problem = tostring(result)
+                warn("[AI] Groq request failed: " .. problem)
+                if problem:find("API key", 1, true) then
+                    AI_FUNCTIONS.SendAI("My Groq key is not configured.")
+                elseif problem:find("HTTP", 1, true) then
+                    AI_FUNCTIONS.SendAI("Groq request failed. Check the API key, quota, or model response.")
+                elseif problem:find("HTTP request function", 1, true) then
+                    AI_FUNCTIONS.SendAI("This executor does not support the HTTP request needed for Groq.")
+                else
+                    AI_FUNCTIONS.SendAI("My reply failed. Check the executor console for the error.")
+                end
+            end
+
+            task.wait(0.1)
+        end
+
+        queueRunning = false
+
+        if #requestQueue > 0 then
+            AI_FUNCTIONS.StartQuestionWorker()
+        end
+    end)
+end
+
+AI_FUNCTIONS.IsNaughtylisted = function(player)
+    if not player then return false end
+    return Naughtylist["uid:" .. tostring(player.UserId)] == true
+        or Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] == true
+        or Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] == true
+end
+
+AI_FUNCTIONS.QueueQuestion = function(question, speaker)
+    if #requestQueue >= MAX_QUEUE then
+        AI_FUNCTIONS.SendAI("My question queue is full. Try again in a moment.")
+        return
+    end
+
+    AI_FUNCTIONS.Append(requestQueue, {
+        question = question,
+        speaker = speaker,
+        naughty = AI_FUNCTIONS.IsNaughtylisted(speaker)
+    })
+
+    AI_FUNCTIONS.StartQuestionWorker()
+end
+
+--========================================
+-- CAMERA CONTROL
+--========================================
+
+AI_FUNCTIONS.TakeCameraControl = function()
+    local camera = Workspace.CurrentCamera
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+
+    if not camera then
+        return
+    end
+
+    if not cameraSaved then
+        savedCameraType = camera.CameraType
+        savedCameraSubject = camera.CameraSubject
+        savedAutoRotate = humanoid and humanoid.AutoRotate or nil
+        cameraSaved = true
+    end
+
+    camera.CameraType = Enum.CameraType.Scriptable
+    cameraReady = false
+end
+
+AI_FUNCTIONS.UpdateCamera = function(dt)
+    local camera = Workspace.CurrentCamera
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+
+    if not camera or not humanoid or not root then
+        return
+    end
+
+    camera.CameraType = Enum.CameraType.Scriptable
+
+    local forward = root.CFrame.LookVector
+    local target = root.Position + Vector3.new(0, 2, 0)
+    local cameraPosition = root.Position - forward * 11 + Vector3.new(0, 5, 0)
+    local desired = CFrame.lookAt(cameraPosition, target)
+
+    if not cameraReady then
+        camera.CFrame = desired
+        cameraReady = true
+    else
+        local alpha = 1 - math.exp(-math.max(dt, 0) * 9)
+        camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+    end
+
+    camera.Focus = CFrame.new(target)
+end
+
+AI_FUNCTIONS.RestoreCamera = function()
+    local camera = Workspace.CurrentCamera
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+
+    if camera and cameraSaved then
+        if savedCameraType then
+            camera.CameraType = savedCameraType
+        else
+            camera.CameraType = Enum.CameraType.Custom
+        end
+
+        if savedCameraSubject and savedCameraSubject.Parent then
+            camera.CameraSubject = savedCameraSubject
+        elseif humanoid then
+            camera.CameraSubject = humanoid
+        end
+    end
+
+    if humanoid and savedAutoRotate ~= nil then
+        humanoid.AutoRotate = savedAutoRotate
+    end
+
+    cameraSaved = false
+    savedCameraType = nil
+    savedCameraSubject = nil
+    savedAutoRotate = nil
+    cameraReady = false
+end
+
+--========================================
+-- MOVEMENT / RAYCAST HELPERS
+--========================================
+
+AI_FUNCTIONS.FlatUnit = function(vector)
+    local flat = Vector3.new(vector.X, 0, vector.Z)
+    if flat.Magnitude < 0.01 then
+        return Vector3.zero
+    end
+    return flat.Unit
+end
+
+AI_FUNCTIONS.DirectionFromAngle = function(root, degrees)
+    local forward = AI_FUNCTIONS.FlatUnit(root.CFrame.LookVector)
+    local right = AI_FUNCTIONS.FlatUnit(root.CFrame.RightVector)
+    local angle = math.rad(degrees)
+    local direction = forward * math.cos(angle) + right * math.sin(angle)
+    return AI_FUNCTIONS.FlatUnit(direction)
+end
+
+AI_FUNCTIONS.GetExcludedCharacters = function()
+    local excluded = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Character then
+            AI_FUNCTIONS.Append(excluded, player.Character)
+        end
+    end
+    return excluded
+end
+
+AI_FUNCTIONS.GetRaycastParams = function(target)
+    local excluded = AI_FUNCTIONS.GetExcludedCharacters()
+
+    if target then
+        local targetModel = target:FindFirstAncestorOfClass("Model")
+        AI_FUNCTIONS.Append(excluded, targetModel or target)
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = excluded
+    params.IgnoreWater = true
+    return params
+end
+
+AI_FUNCTIONS.IsDirectionClear = function(direction, root, target)
+    if direction.Magnitude < 0.01 then
+        return false
+    end
+
+    local origin = root.Position + Vector3.new(0, 1.5, 0)
+    local result = Workspace:Raycast(origin, direction * 7, AI_FUNCTIONS.GetRaycastParams(target))
+
+    if result and result.Instance and result.Instance.CanCollide then
+        return false
+    end
+
+    return true
+end
+
+--========================================
+-- EXPLORATION SCANNER
+--========================================
+
+AI_FUNCTIONS.GetExploreTargets = function(root)
+    local character = LocalPlayer.Character
+    if not root or not character then
+        return {}
+    end
+
+    -- GetPartBoundsInRadius requires OverlapParams, not RaycastParams.
+    local overlap = OverlapParams.new()
+    overlap.FilterType = Enum.RaycastFilterType.Exclude
+    overlap.FilterDescendantsInstances = AI_FUNCTIONS.GetExcludedCharacters()
+    overlap.MaxParts = 120
+
+    local ok, parts = pcall(function()
+        return Workspace:GetPartBoundsInRadius(root.Position, 40, overlap)
+    end)
+
+    if not ok or type(parts) ~= "table" then
+        warn("[AI] Explore scan failed: " .. tostring(parts))
+        return {}
+    end
+
+    local targets = {}
+    local seen = {}
+    local ignored = {
+        baseplate = true,
+        terrain = true,
+        part = true,
+        meshpart = true,
+        wedgepart = true,
+        union = true
+    }
+
+    for _, part in ipairs(parts) do
+        if part:IsA("BasePart") and part.CanQuery and part.Transparency < 1 then
+            local model = part:FindFirstAncestorOfClass("Model")
+            local targetObject = model or part
+            local targetName = targetObject.Name
+            local distance = (part.Position - root.Position).Magnitude
+            local hasHumanoid = model and model:FindFirstChildOfClass("Humanoid")
+
+            if not hasHumanoid
+                and not ignored[AI_FUNCTIONS.SafeLower(targetName)]
+                and not seen[targetObject]
+                and distance >= 7
+                and distance <= 38
+            then
+                seen[targetObject] = true
+                AI_FUNCTIONS.Append(targets, {
+                    part = part,
+                    name = targetName,
+                    distance = distance
+                })
+            end
+        end
+    end
+
+    table.sort(targets, function(a, b)
+        return a.distance < b.distance
+    end)
+
+    return targets
+end
+
+AI_FUNCTIONS.ChooseExploreDirection = function(root)
+    local targets = AI_FUNCTIONS.GetExploreTargets(root)
+    local tries = math.min(#targets, 10)
+
+    for _ = 1, tries do
+        local index = math.random(1, #targets)
+        local target = table.remove(targets, index)
+        local direction = AI_FUNCTIONS.FlatUnit(target.part.Position - root.Position)
+
+        if direction.Magnitude > 0.01 and AI_FUNCTIONS.IsDirectionClear(direction, root, target.part) then
+            print("[AI] Exploring toward: " .. tostring(target.name))
+            return direction
+        end
+    end
+
+    return nil
+end
+
+AI_FUNCTIONS.ChooseRandomDirection = function(root)
+    local angles = {0, 35, -35, 65, -65, 100, -100, 145, -145, 180}
+
+    for i = #angles, 2, -1 do
+        local j = math.random(1, i)
+        angles[i], angles[j] = angles[j], angles[i]
+    end
+
+    for _, angle in ipairs(angles) do
+        local direction = AI_FUNCTIONS.DirectionFromAngle(root, angle)
+        if AI_FUNCTIONS.IsDirectionClear(direction, root) then
+            return direction
+        end
+    end
+
+    return Vector3.zero
+end
+
+AI_FUNCTIONS.ChooseMovementDirection = function()
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        return Vector3.zero
+    end
+
+    if movementMode == "explore" then
+        local exploreDirection = AI_FUNCTIONS.ChooseExploreDirection(root)
+        if exploreDirection then
+            return exploreDirection
+        end
+    end
+
+    return AI_FUNCTIONS.ChooseRandomDirection(root)
+end
+
+--========================================
+-- MOVEMENT CONTROLLER
+--========================================
+
+AI_FUNCTIONS.BindMovementController = function()
+    if movementBound then
+        return
+    end
+
+    local bindOK, bindError = pcall(function()
+        RunService:BindToRenderStep(
+            MOVEMENT_BIND,
+            Enum.RenderPriority.Camera.Value + 1,
+            function(dt)
+                local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+                if not humanoid or not root or humanoid.Health <= 0 then
+                    return
+                end
+
+                if movementActive or spinActive then
+                    AI_FUNCTIONS.UpdateCamera(dt)
+                end
+
+                if movementActive and movementMode == "follow" and not spinActive then
+                    local targetPlayer = followTargetPlayer
+                    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+                    if not targetPlayer or targetPlayer.Parent ~= Players
+                        or not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0 then
+                        humanoid:Move(Vector3.zero, false)
+                        if not followStopQueued then
+                            followStopQueued = true
+                            task.defer(function()
+                                followStopQueued = false
+                                if movementActive and movementMode == "follow" then
+                                    StopMovement()
+                                    AI_FUNCTIONS.SendAI("Follow stopped; the player is unavailable.")
+                                end
+                            end)
+                        end
+                    else
+                        humanoid.AutoRotate = true
+                        local offset = Vector3.new(
+                            targetRoot.Position.X - root.Position.X,
+                            0,
+                            targetRoot.Position.Z - root.Position.Z
+                        )
+                        if offset.Magnitude > 5 then
+                            humanoid:Move(offset.Unit, false)
+                        else
+                            humanoid:Move(Vector3.zero, false)
+                        end
+                    end
+                elseif movementActive and movementMode == "orbit" and not spinActive then
+                    local targetPlayer = orbitTargetPlayer
+                    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+
+                    if not targetPlayer or targetPlayer.Parent ~= Players
+                        or not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0 then
+                        humanoid:Move(Vector3.zero, false)
+                        if not orbitStopQueued then
+                            orbitStopQueued = true
+                            task.defer(function()
+                                orbitStopQueued = false
+                                if movementActive and movementMode == "orbit" then
+                                    StopMovement()
+                                    AI_FUNCTIONS.SendAI("Orbit stopped because the target is unavailable.")
+                                end
+                            end)
+                        end
+                    else
+                        -- Do not walk toward the target. Reposition directly at the orbit
+                        -- point every render frame, so target movement is followed instantly.
+                        orbitAngle = (orbitAngle + math.rad(orbitSpeedDegrees) * math.max(dt, 0)) % (math.pi * 2)
+                        local orbitOffset = Vector3.new(
+                            math.cos(orbitAngle) * ORBIT_RADIUS,
+                            orbitHeightOffset,
+                            math.sin(orbitAngle) * ORBIT_RADIUS
+                        )
+                        local destination = targetRoot.Position + orbitOffset
+                        local lookAtPosition = targetRoot.Position + Vector3.new(0, 1.5, 0)
+
+                        humanoid.AutoRotate = false
+                        humanoid:Move(Vector3.zero, false)
+                        root.CFrame = CFrame.lookAt(destination, lookAtPosition)
+                        root.AssemblyLinearVelocity = Vector3.zero
+                        root.AssemblyAngularVelocity = Vector3.zero
+                    end
+                elseif movementActive and not spinActive then
+                    humanoid.AutoRotate = true
+                    humanoid:Move(activeWorldDirection, false)
+                else
+                    humanoid:Move(Vector3.zero, false)
+                end
+            end
+        )
+    end)
+
+    if bindOK then
+        movementBound = true
+    else
+        warn("[AI] Could not bind movement controller: " .. tostring(bindError))
+    end
+end
+
+AI_FUNCTIONS.CleanupController = function()
+    if movementActive or spinActive then
+        return
+    end
+
+    if movementBound then
+        pcall(function()
+            RunService:UnbindFromRenderStep(MOVEMENT_BIND)
+        end)
+        movementBound = false
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        humanoid:Move(Vector3.zero, false)
+    end
+
+    AI_FUNCTIONS.RestoreCamera()
+end
+
+StopMovement = function()
+    movementActive = false
+    movementMode = "none"
+    movementToken = movementToken + 1
+    activeWorldDirection = Vector3.zero
+    orbitTargetPlayer = nil
+    followTargetPlayer = nil
+    followStopQueued = false
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        humanoid:Move(Vector3.zero, false)
+        if not spinActive then
+            humanoid.AutoRotate = true
+        end
+    end
+
+    AI_FUNCTIONS.CleanupController()
+end
+
+StopSpin = function()
+    if not spinActive then
+        return
+    end
+
+    spinActive = false
+
+    if spinConnection then
+        spinConnection:Disconnect()
+        spinConnection = nil
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        humanoid.AutoRotate = true
+    end
+
+    AI_FUNCTIONS.CleanupController()
+end
+
+--========================================
+-- FLY MODE (keyboard + mobile touch controls)
+--========================================
+
+AI_FUNCTIONS.CreateFlyTouchControls = function()
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then
+        return
+    end
+
+    if flyGui then
+        flyGui:Destroy()
+        flyGui = nil
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AI_FlyControls"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 50
+    gui.Parent = playerGui
+    flyGui = gui
+
+    local function makeHoldButton(name, label, yOffset, setHeld)
+        local button = Instance.new("TextButton")
+        button.Name = name
+        button.AnchorPoint = Vector2.new(1, 1)
+        button.Position = UDim2.new(1, -24, 1, yOffset)
+        button.Size = UDim2.fromOffset(64, 56)
+        button.BackgroundColor3 = Color3.fromRGB(35, 42, 58)
+        button.BackgroundTransparency = 0.12
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        button.Text = label
+        button.TextScaled = true
+        button.Font = Enum.Font.GothamBold
+        button.Parent = gui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 12)
+        corner.Parent = button
+
+        button.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                setHeld(true)
+            end
+        end)
+        button.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                setHeld(false)
+            end
+        end)
+        return button
+    end
+
+    makeHoldButton("FlyUp", "UP", -154, function(value)
+        flyAscendHeld = value
+    end)
+    makeHoldButton("FlyDown", "DOWN", -88, function(value)
+        flyDescendHeld = value
+    end)
+end
+
+StopFly = function()
+    if not flyActive and not flyVelocity and not flyGyro then
+        return
+    end
+
+    flyActive = false
+    flyAscendHeld = false
+    flyDescendHeld = false
+
+    if flyConnection then
+        flyConnection:Disconnect()
+        flyConnection = nil
+    end
+    if flyInputBeganConnection then
+        flyInputBeganConnection:Disconnect()
+        flyInputBeganConnection = nil
+    end
+    if flyInputEndedConnection then
+        flyInputEndedConnection:Disconnect()
+        flyInputEndedConnection = nil
+    end
+
+    if flyVelocity then
+        pcall(function() flyVelocity:Destroy() end)
+        flyVelocity = nil
+    end
+    if flyGyro then
+        pcall(function() flyGyro:Destroy() end)
+        flyGyro = nil
+    end
+    if flyGui then
+        pcall(function() flyGui:Destroy() end)
+        flyGui = nil
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        humanoid.AutoRotate = true
+    end
+end
+
+AI_FUNCTIONS.StartFly = function()
+    if StopMimic then StopMimic() end
+    if carActive then
+        StopCar()
+    end
+    if flyActive then
+        StopFly()
+        AI_FUNCTIONS.SendAI("Fly off.")
+        return
+    end
+
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("I can't fly right now; your character isn't ready.")
+        return
+    end
+
+    flyActive = true
+    flyAscendHeld = false
+    flyDescendHeld = false
+    humanoid.AutoRotate = false
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "AI_FlyVelocity"
+    velocity.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+    velocity.P = 15000
+    velocity.Velocity = Vector3.zero
+    velocity.Parent = root
+    flyVelocity = velocity
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "AI_FlyGyro"
+    gyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+    gyro.P = 18000
+    gyro.D = 900
+    gyro.CFrame = root.CFrame
+    gyro.Parent = root
+    flyGyro = gyro
+
+    AI_FUNCTIONS.CreateFlyTouchControls()
+
+    flyInputBeganConnection = UserInputService.InputBegan:Connect(function(input, processed)
+        if processed or UserInputService:GetFocusedTextBox() then
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
+            flyAscendHeld = true
+        elseif input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.Q then
+            flyDescendHeld = true
+        end
+    end)
+
+    flyInputEndedConnection = UserInputService.InputEnded:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
+            flyAscendHeld = false
+        elseif input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.Q then
+            flyDescendHeld = false
+        end
+    end)
+
+    flyConnection = RunService.Heartbeat:Connect(function()
+        if not flyActive then
+            return
+        end
+
+        local _, currentHumanoid, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not currentHumanoid or not currentRoot or currentHumanoid.Health <= 0
+            or not flyVelocity or not flyGyro then
+            StopFly()
+            return
+        end
+
+        -- Humanoid.MoveDirection reads the normal keyboard or mobile thumbstick.
+        local horizontal = currentHumanoid.MoveDirection * FLY_SPEED
+        local vertical = 0
+        if flyAscendHeld and not flyDescendHeld then
+            vertical = FLY_SPEED
+        elseif flyDescendHeld and not flyAscendHeld then
+            vertical = -FLY_SPEED
+        end
+        flyVelocity.Velocity = Vector3.new(horizontal.X, vertical, horizontal.Z)
+
+        local camera = Workspace.CurrentCamera
+        local facing = camera and camera.CFrame.LookVector or currentRoot.CFrame.LookVector
+        local flatFacing = Vector3.new(facing.X, 0, facing.Z)
+        if flatFacing.Magnitude > 0.01 then
+            flyGyro.CFrame = CFrame.lookAt(currentRoot.Position, currentRoot.Position + flatFacing.Unit)
+        end
+    end)
+
+    AI_FUNCTIONS.SendAI("Fly on. Use your movement stick to move, hold UP/DOWN on the screen to change height, or use Space/E and Ctrl/Q.")
+end
+
+--========================================
+-- CAR MODE (touch gas / reverse controls; stick steers and drifts)
+--========================================
+
+local carAnimationLoading = false
+local carAnimationWantsPlay = false
+local carAnimationGeneration = 0
+
+AI_FUNCTIONS.SetCarAnimation = function(shouldPlay)
+    if not carActive then
+        return
+    end
+
+    carAnimationWantsPlay = shouldPlay == true
+    local wantedMode = carAnimationWantsPlay and "playing" or "frozen"
+    local currentTrack = activeAnimationTrack
+
+    -- Reuse the same track. Do not swap between different animations while driving.
+    if currentTrack and activeAnimationName == "Car" then
+        if carAnimationMode ~= wantedMode then
+            pcall(function()
+                if carAnimationWantsPlay then
+                    currentTrack:AdjustSpeed(1)
+                else
+                    -- Return to and hold the very first frame when no control is held.
+                    currentTrack:AdjustSpeed(0)
+                    currentTrack.TimePosition = 0
+                end
+            end)
+            carAnimationMode = wantedMode
+        end
+        return
+    end
+
+    -- Only one asynchronous load is allowed. Keep the latest desired play/freeze
+    -- state so a button pressed during loading is handled as soon as it is ready.
+    if carAnimationLoading then
+        return
+    end
+
+    carAnimationLoading = true
+    local requestGeneration = carAnimationGeneration
+    task.spawn(function()
+        local played = AI_FUNCTIONS.PlayR15Animation("Car", CAR_ANIMATION_ID, true, true)
+        carAnimationLoading = false
+
+        if requestGeneration ~= carAnimationGeneration or not carActive then
+            if activeAnimationName == "Car" then
+                AI_FUNCTIONS.StopCustomAnimation()
+            end
+            return
+        end
+
+        local track = activeAnimationTrack
+        if not played or not track or activeAnimationName ~= "Car" then
+            warn("[AI] Could not load the car animation: " .. CAR_ANIMATION_ID)
+            return
+        end
+
+        pcall(function()
+            track.TimePosition = 0
+            track:AdjustSpeed(0)
+            if carAnimationWantsPlay then
+                track:AdjustSpeed(1)
+            end
+        end)
+        carAnimationMode = carAnimationWantsPlay and "playing" or "frozen"
+    end)
+end
+
+AI_FUNCTIONS.GetCarStickInput = function(humanoid, root)
+    -- Read the thumbstick/keyboard vector from Roblox's standard control module.
+    -- This lets the stick steer without using Humanoid.MoveDirection to walk.
+    if not carPlayerControls then
+        local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
+        local playerModuleScript = playerScripts and playerScripts:FindFirstChild("PlayerModule")
+        if playerModuleScript then
+            local ok, playerModule = pcall(require, playerModuleScript)
+            if ok and type(playerModule) == "table" then
+                local controlsOK, controls = pcall(function()
+                    return playerModule:GetControls()
+                end)
+                if controlsOK then
+                    carPlayerControls = controls
+                end
+            end
+        end
+    end
+
+    if carPlayerControls then
+        local ok, moveVector = pcall(function()
+            return carPlayerControls:GetMoveVector()
+        end)
+        if ok and typeof(moveVector) == "Vector3" then
+            local inputMagnitude = Vector3.new(moveVector.X, 0, moveVector.Z).Magnitude
+            return math.clamp(moveVector.X, -1, 1), inputMagnitude
+        end
+    end
+
+    -- Fallback for clients where PlayerModule cannot be read.
+    local worldMove = humanoid.MoveDirection
+    local right = root.CFrame.RightVector
+    return math.clamp(worldMove:Dot(right), -1, 1), worldMove.Magnitude
+end
+
+AI_FUNCTIONS.CreateCarTouchControls = function()
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then
+        return
+    end
+
+    if carGui then
+        carGui:Destroy()
+        carGui = nil
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "AI_CarControls"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 52
+    gui.Parent = playerGui
+    carGui = gui
+
+    local function makeHoldButton(name, label, xOffset, yOffset, color, setHeld)
+        local button = Instance.new("TextButton")
+        button.Name = name
+        button.AnchorPoint = Vector2.new(1, 1)
+        button.Position = UDim2.new(1, xOffset, 1, yOffset)
+        button.Size = UDim2.fromOffset(82, 62)
+        button.BackgroundColor3 = color
+        button.BackgroundTransparency = 0.08
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        button.Text = label
+        button.TextScaled = true
+        button.Font = Enum.Font.GothamBlack
+        button.AutoButtonColor = true
+        button.Parent = gui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 15)
+        corner.Parent = button
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = 1.5
+        stroke.Transparency = 0.2
+        stroke.Color = Color3.fromRGB(255, 255, 255)
+        stroke.Parent = button
+
+        button.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                setHeld(true)
+            end
+        end)
+        button.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                setHeld(false)
+            end
+        end)
+        return button
+    end
+
+    makeHoldButton("CarGas", "GAS", -22, -94, Color3.fromRGB(32, 148, 75), function(value)
+        carGasHeld = value
+    end)
+    makeHoldButton("CarBrake", "BRAKE", -22, -164, Color3.fromRGB(185, 54, 54), function(value)
+        carBrakeHeld = value
+    end)
+
+    local hint = Instance.new("TextLabel")
+    hint.Name = "CarHint"
+    hint.AnchorPoint = Vector2.new(1, 1)
+    hint.Position = UDim2.new(1, -22, 1, -236)
+    hint.Size = UDim2.fromOffset(184, 25)
+    hint.BackgroundTransparency = 1
+    hint.Text = "Stick: steer + drift"
+    hint.TextColor3 = Color3.fromRGB(255, 255, 255)
+    hint.TextStrokeTransparency = 0.25
+    hint.TextSize = 13
+    hint.Font = Enum.Font.GothamBold
+    hint.TextXAlignment = Enum.TextXAlignment.Right
+    hint.Parent = gui
+end
+
+StopCar = function()
+    if not carActive and not carVelocity and not carGyro and not carGui then
+        return
+    end
+
+    carActive = false
+    carGasHeld = false
+    carBrakeHeld = false
+    carCurrentSpeed = 0
+    carAnimationMode = nil
+    carAnimationWantsPlay = false
+    carAnimationGeneration = carAnimationGeneration + 1
+
+    if carConnection then
+        carConnection:Disconnect()
+        carConnection = nil
+    end
+    if carInputBeganConnection then
+        carInputBeganConnection:Disconnect()
+        carInputBeganConnection = nil
+    end
+    if carInputEndedConnection then
+        carInputEndedConnection:Disconnect()
+        carInputEndedConnection = nil
+    end
+    if carVelocity then
+        pcall(function() carVelocity:Destroy() end)
+        carVelocity = nil
+    end
+    if carGyro then
+        pcall(function() carGyro:Destroy() end)
+        carGyro = nil
+    end
+    if carGui then
+        pcall(function() carGui:Destroy() end)
+        carGui = nil
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        pcall(function()
+            if carSavedAutoRotate ~= nil then
+                humanoid.AutoRotate = carSavedAutoRotate
+            end
+            if carSavedWalkSpeed ~= nil then
+                humanoid.WalkSpeed = carSavedWalkSpeed
+            end
+            humanoid:Move(Vector3.zero, false)
+        end)
+    end
+    carSavedAutoRotate = nil
+    carSavedWalkSpeed = nil
+    carHeading = nil
+    AI_FUNCTIONS.StopCustomAnimation()
+end
+
+AI_FUNCTIONS.StartCar = function()
+    if StopMimic then StopMimic() end
+    if carActive then
+        AI_FUNCTIONS.SendAI("Car is already on. Use /ai car off.")
+        return
+    end
+
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready for car mode yet.")
+        return
+    end
+    if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+        AI_FUNCTIONS.SendAI("The supplied car animations require an R15 avatar.")
+        return
+    end
+
+    carActive = true
+    carGasHeld = false
+    carBrakeHeld = false
+    carCurrentSpeed = 0
+    carSavedAutoRotate = humanoid.AutoRotate
+    carSavedWalkSpeed = humanoid.WalkSpeed
+    carHeading = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+    if carHeading.Magnitude < 0.01 then
+        carHeading = Vector3.new(0, 0, -1)
+    else
+        carHeading = carHeading.Unit
+    end
+    humanoid.AutoRotate = false
+    -- Prevent the default mobile thumbstick from walking the avatar. We read
+    -- its X axis separately and use it only to steer the car controller.
+    humanoid.WalkSpeed = 0
+
+    local velocity = Instance.new("BodyVelocity")
+    velocity.Name = "AI_CarVelocity"
+    velocity.MaxForce = Vector3.new(1000000, 0, 1000000)
+    velocity.P = 22000
+    velocity.Velocity = Vector3.zero
+    velocity.Parent = root
+    carVelocity = velocity
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "AI_CarGyro"
+    gyro.MaxTorque = Vector3.new(0, 1000000, 0)
+    gyro.P = 17000
+    gyro.D = 850
+    gyro.CFrame = root.CFrame
+    gyro.Parent = root
+    carGyro = gyro
+
+    AI_FUNCTIONS.CreateCarTouchControls()
+
+    carInputBeganConnection = UserInputService.InputBegan:Connect(function(input, processed)
+        if processed or UserInputService:GetFocusedTextBox() then
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.W or input.KeyCode == Enum.KeyCode.Up then
+            carGasHeld = true
+        elseif input.KeyCode == Enum.KeyCode.S or input.KeyCode == Enum.KeyCode.Down then
+            carBrakeHeld = true
+        end
+    end)
+
+    carInputEndedConnection = UserInputService.InputEnded:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.W or input.KeyCode == Enum.KeyCode.Up then
+            carGasHeld = false
+        elseif input.KeyCode == Enum.KeyCode.S or input.KeyCode == Enum.KeyCode.Down then
+            carBrakeHeld = false
+        end
+    end)
+
+    -- Load the one car animation and hold its first frame until a control is pressed.
+    AI_FUNCTIONS.SetCarAnimation(false)
+
+    carConnection = RunService.Heartbeat:Connect(function(deltaTime)
+        if not carActive then
+            return
+        end
+
+        local _, currentHumanoid, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not currentHumanoid or not currentRoot or currentHumanoid.Health <= 0
+            or not carVelocity or not carGyro then
+            StopCar()
+            return
+        end
+
+        -- Capture steering before zeroing Humanoid movement so the normal
+        -- mobile stick never translates the character on foot in car mode.
+        local steering = AI_FUNCTIONS.GetCarStickInput(currentHumanoid, currentRoot)
+        currentHumanoid:Move(Vector3.zero, false)
+
+        local targetSpeed = 0
+        if carBrakeHeld then
+            targetSpeed = -CAR_MAX_REVERSE_SPEED -- BRAKE is reverse, not just stopping.
+        elseif carGasHeld then
+            targetSpeed = CAR_MAX_SPEED
+        end
+
+        local rate = ((targetSpeed < 0 and carCurrentSpeed > 0)
+            or (targetSpeed > 0 and carCurrentSpeed < 0)
+            or (math.abs(targetSpeed) < math.abs(carCurrentSpeed)))
+            and CAR_BRAKE_RATE or CAR_ACCELERATION
+        local difference = targetSpeed - carCurrentSpeed
+        local step = math.clamp(difference, -rate * deltaTime, rate * deltaTime)
+        carCurrentSpeed = carCurrentSpeed + step
+        if math.abs(carCurrentSpeed) < 0.35 and targetSpeed == 0 then
+            carCurrentSpeed = 0
+        end
+
+        if not carHeading or carHeading.Magnitude < 0.01 then
+            local look = currentRoot.CFrame.LookVector
+            carHeading = Vector3.new(look.X, 0, look.Z).Unit
+        end
+
+        -- Strong thumbstick turns naturally break traction and create a drift;
+        -- there is no separate drift button.
+        local drifting = math.abs(steering) >= CAR_DRIFT_THRESHOLD
+            and math.abs(carCurrentSpeed) >= 12
+        local turnRate = drifting and CAR_DRIFT_TURN_RATE or CAR_TURN_RATE
+        if math.abs(steering) > 0.03 then
+            local turnAngle = -steering * turnRate * deltaTime
+            carHeading = CFrame.fromAxisAngle(Vector3.yAxis, turnAngle):VectorToWorldSpace(carHeading)
+            carHeading = Vector3.new(carHeading.X, 0, carHeading.Z).Unit
+        end
+
+        local forward = carHeading
+        local right = Vector3.new(-forward.Z, 0, forward.X)
+        local lateralSpeed = 0
+        if drifting then
+            lateralSpeed = steering * math.abs(carCurrentSpeed) * CAR_DRIFT_FACTOR
+        end
+        local horizontalVelocity = forward * carCurrentSpeed + right * lateralSpeed
+        carVelocity.Velocity = Vector3.new(horizontalVelocity.X, 0, horizontalVelocity.Z)
+
+        local facing = forward
+        if drifting then
+            facing = forward + right * steering * 0.18
+        end
+        if facing.Magnitude > 0.01 then
+            carGyro.CFrame = CFrame.lookAt(currentRoot.Position, currentRoot.Position + facing.Unit)
+        end
+
+        -- Only GAS, BRAKE, or a steering input resumes the same car animation.
+        local carControlPressed = carGasHeld or carBrakeHeld or math.abs(steering) > 0.08
+        AI_FUNCTIONS.SetCarAnimation(carControlPressed)
+    end)
+
+    AI_FUNCTIONS.SendAI("Car on. Stick steers and drifts; GAS goes forward, BRAKE reverses. /ai car off to exit.")
+end
+
+AI_FUNCTIONS.StartMovement = function(mode)
+    if StopMimic then StopMimic() end
+    if carActive then
+        StopCar()
+    end
+    if movementActive and movementMode == mode then
+        return
+    end
+
+    StopFly()
+    AI_FUNCTIONS.StopCustomAnimation()
+    StopSpin()
+    StopMovement()
+
+    movementActive = true
+    movementMode = mode
+    movementToken = movementToken + 1
+    local myToken = movementToken
+
+    AI_FUNCTIONS.TakeCameraControl()
+    AI_FUNCTIONS.BindMovementController()
+
+    task.spawn(function()
+        while movementActive and movementToken == myToken do
+            local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+
+            if not humanoid or not root or humanoid.Health <= 0 then
+                activeWorldDirection = Vector3.zero
+                task.wait(0.5)
+            else
+                -- Small pauses are intentional, but movement resumes automatically.
+                local pauseChance = (mode == "explore") and 0.16 or 0.10
+                if math.random() < pauseChance then
+                    activeWorldDirection = Vector3.zero
+                    task.wait(math.random(4, 10) / 10)
+                end
+
+                if not movementActive or movementToken ~= myToken then
+                    break
+                end
+
+                local direction = AI_FUNCTIONS.ChooseMovementDirection()
+
+                if direction.Magnitude < 0.01 then
+                    activeWorldDirection = Vector3.zero
+                    task.wait(0.45)
+                else
+                    activeWorldDirection = direction
+                    local duration = math.random(18, 34) / 10
+                    local endTime = os.clock() + duration
+
+                    while os.clock() < endTime
+                        and movementActive
+                        and movementToken == myToken
+                    do
+                        local _, currentHumanoid, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+                        if not currentHumanoid or not currentRoot or currentHumanoid.Health <= 0 then
+                            break
+                        end
+
+                        if not AI_FUNCTIONS.IsDirectionClear(activeWorldDirection, currentRoot) then
+                            break
+                        end
+
+                        task.wait(0.12)
+                    end
+
+                    activeWorldDirection = Vector3.zero
+                    task.wait(0.15)
+                end
+            end
+        end
+
+        if movementToken == myToken then
+            activeWorldDirection = Vector3.zero
+        end
+    end)
+end
+
+AI_FUNCTIONS.StartAutopilot = function()
+    AI_FUNCTIONS.StartMovement("autopilot")
+    AI_FUNCTIONS.SendAI("Autopilot on.")
+end
+
+AI_FUNCTIONS.StartExploring = function()
+    currentGoal = "Explore different nearby objects and areas."
+    AI_FUNCTIONS.StartMovement("explore")
+    AI_FUNCTIONS.SendAI("Let's explore!")
+end
+
+--========================================
+-- SPIN
+--========================================
+
+AI_FUNCTIONS.StartSpin = function()
+    if StopMimic then StopMimic() end
+    if spinActive then
+        AI_FUNCTIONS.SendAI("I'm already spinning.")
+        return
+    end
+
+    StopCar()
+    StopFly()
+    AI_FUNCTIONS.StopCustomAnimation()
+    StopMovement()
+
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("I can't spin right now.")
+        return
+    end
+
+    spinActive = true
+    AI_FUNCTIONS.TakeCameraControl()
+    AI_FUNCTIONS.BindMovementController()
+    humanoid.AutoRotate = false
+
+    spinConnection = RunService.Heartbeat:Connect(function(dt)
+        if not spinActive then
+            return
+        end
+
+        local _, currentHumanoid, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not currentHumanoid or not currentRoot or currentHumanoid.Health <= 0 then
+            return
+        end
+
+        currentHumanoid.AutoRotate = false
+        currentRoot.CFrame = currentRoot.CFrame * CFrame.Angles(0, math.rad(360) * dt, 0)
+    end)
+
+    AI_FUNCTIONS.SendAI("Spinning!")
+end
+
+--========================================
+-- ORBIT AROUND A PLAYER
+--========================================
+
+AI_FUNCTIONS.FindPlayerByNameOrDisplayName = function(query)
+    local wanted = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(query))
+    if wanted == "" then
+        return nil, "Type a player's DisplayName or Username."
+    end
+
+    -- Username matches take priority because usernames are unique.
+    for _, player in ipairs(Players:GetPlayers()) do
+        if AI_FUNCTIONS.SafeLower(player.Name) == wanted then
+            return player
+        end
+    end
+
+    local displayMatches = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if AI_FUNCTIONS.SafeLower(player.DisplayName) == wanted then
+            AI_FUNCTIONS.Append(displayMatches, player)
+        end
+    end
+
+    if #displayMatches == 1 then
+        return displayMatches[1]
+    elseif #displayMatches > 1 then
+        return nil, "More than one player has that DisplayName. Use their Username instead."
+    end
+
+    return nil, "I couldn't find that player. Check their DisplayName or Username."
+end
+
+AI_FUNCTIONS.AddWhitelistIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then
+        return false, "Use /ai whitelist [Username or DisplayName]."
+    end
+
+    local player, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    if not player and reason and reason:find("More than one player", 1, true) then
+        return false, reason
+    end
+
+    if player then
+        Whitelist["uid:" .. tostring(player.UserId)] = true
+        Whitelist["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] = true
+        Whitelist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] = true
+        -- Keep plain-name keys for compatibility with older saved whitelist data.
+        Whitelist[AI_FUNCTIONS.SafeLower(player.Name)] = true
+        Whitelist[AI_FUNCTIONS.SafeLower(player.DisplayName)] = true
+        AI_FUNCTIONS.SaveWhitelistData()
+        return true, "Whitelisted " .. AI_FUNCTIONS.GetPlayerName(player) .. " (" .. player.Name .. ")."
+    end
+
+    local normalized = AI_FUNCTIONS.SafeLower(clean)
+    Whitelist["name:" .. normalized] = true
+    Whitelist[normalized] = true
+    AI_FUNCTIONS.SaveWhitelistData()
+    return true, "Saved " .. clean .. " to the whitelist. If that player is in this server, their Username or DisplayName will match."
+end
+
+AI_FUNCTIONS.RemoveWhitelistIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then
+        return false, "Use /ai unwhitelist [Username or DisplayName]."
+    end
+
+    local player = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    if player then
+        Whitelist["uid:" .. tostring(player.UserId)] = nil
+        Whitelist["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] = nil
+        Whitelist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] = nil
+        Whitelist[AI_FUNCTIONS.SafeLower(player.Name)] = nil
+        Whitelist[AI_FUNCTIONS.SafeLower(player.DisplayName)] = nil
+        Remembered["uid:" .. tostring(player.UserId)] = nil
+        Remembered["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] = nil
+        Remembered["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] = nil
+        AI_FUNCTIONS.SaveRememberedData()
+        AI_FUNCTIONS.SaveWhitelistData()
+        return true, "Removed " .. AI_FUNCTIONS.GetPlayerName(player) .. " (" .. player.Name .. ") from the whitelist and remembered users."
+    end
+
+    local normalized = AI_FUNCTIONS.SafeLower(clean)
+    Whitelist["name:" .. normalized] = nil
+    Whitelist[normalized] = nil
+    Remembered["name:" .. normalized] = nil
+    AI_FUNCTIONS.SaveRememberedData()
+    AI_FUNCTIONS.SaveWhitelistData()
+    return true, "Removed " .. clean .. " from the whitelist and remembered users."
+end
+
+AI_FUNCTIONS.IsWhitelisted = function(player)
+    if not player then
+        return false
+    end
+
+    local userIdKey = "uid:" .. tostring(player.UserId)
+    local username = AI_FUNCTIONS.SafeLower(player.Name)
+    local displayName = AI_FUNCTIONS.SafeLower(player.DisplayName)
+
+    return Whitelist[userIdKey] == true
+        or Whitelist["name:" .. username] == true
+        or Whitelist["name:" .. displayName] == true
+        or Whitelist[username] == true
+        or Whitelist[displayName] == true
+        or Remembered[userIdKey] == true
+        or Remembered["name:" .. username] == true
+        or Remembered["name:" .. displayName] == true
+        or Remembered[username] == true
+        or Remembered[displayName] == true
+end
+
+AI_FUNCTIONS.AddRememberedIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then
+        return false, "Use /ai remember [Username or DisplayName]."
+    end
+
+    local player, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    if not player and reason and reason:find("More than one player", 1, true) then
+        return false, reason
+    end
+
+    local normalized = AI_FUNCTIONS.SafeLower(clean)
+    if player then
+        local uidKey = "uid:" .. tostring(player.UserId)
+        local usernameKey = "name:" .. AI_FUNCTIONS.SafeLower(player.Name)
+        local displayKey = "name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)
+        Remembered[uidKey] = true
+        Remembered[usernameKey] = true
+        Remembered[displayKey] = true
+        Whitelist[uidKey] = true
+        Whitelist[usernameKey] = true
+        Whitelist[displayKey] = true
+        Whitelist[AI_FUNCTIONS.SafeLower(player.Name)] = true
+        Whitelist[AI_FUNCTIONS.SafeLower(player.DisplayName)] = true
+        AI_FUNCTIONS.SaveWhitelistData()
+        local diskSaved = AI_FUNCTIONS.SaveRememberedData()
+        if diskSaved then
+            return true, "I'll remember " .. AI_FUNCTIONS.GetPlayerName(player) .. " across future sessions. They can use /ai until you run /ai unremember " .. player.Name .. "."
+        end
+        return true, "I'll remember " .. AI_FUNCTIONS.GetPlayerName(player) .. " for this executor session, but file saving is unavailable. They may need to be remembered again after restarting the executor."
+    end
+
+    -- Allow a username to be remembered even when that person is not in this server.
+    Remembered["name:" .. normalized] = true
+    Whitelist["name:" .. normalized] = true
+    Whitelist[normalized] = true
+    AI_FUNCTIONS.SaveWhitelistData()
+    local diskSaved = AI_FUNCTIONS.SaveRememberedData()
+    if diskSaved then
+        return true, "Saved " .. clean .. " as a remembered user across future sessions. Their name will be matched when they join."
+    end
+    return true, "Saved " .. clean .. " for this executor session. File saving is unavailable, so you may need to remember them again after restarting the executor."
+end
+
+AI_FUNCTIONS.RemoveRememberedIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then
+        return false, "Use /ai unremember [Username or DisplayName]."
+    end
+
+    local player = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    local normalized = AI_FUNCTIONS.SafeLower(clean)
+    if player then
+        local uidKey = "uid:" .. tostring(player.UserId)
+        local usernameKey = "name:" .. AI_FUNCTIONS.SafeLower(player.Name)
+        local displayKey = "name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)
+        Remembered[uidKey] = nil
+        Remembered[usernameKey] = nil
+        Remembered[displayKey] = nil
+        -- Revoke current whitelist access too, so unremember actually blocks them.
+        Whitelist[uidKey] = nil
+        Whitelist[usernameKey] = nil
+        Whitelist[displayKey] = nil
+        Whitelist[AI_FUNCTIONS.SafeLower(player.Name)] = nil
+        Whitelist[AI_FUNCTIONS.SafeLower(player.DisplayName)] = nil
+        AI_FUNCTIONS.SaveRememberedData()
+        AI_FUNCTIONS.SaveWhitelistData()
+        return true, "Forgot " .. AI_FUNCTIONS.GetPlayerName(player) .. " and removed their AI access."
+    end
+
+    Remembered["name:" .. normalized] = nil
+    Whitelist["name:" .. normalized] = nil
+    Whitelist[normalized] = nil
+    AI_FUNCTIONS.SaveRememberedData()
+    AI_FUNCTIONS.SaveWhitelistData()
+    return true, "Forgot " .. clean .. " and removed the saved name entry."
+end
+
+AI_FUNCTIONS.AddNaughtyIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then return false, "Use /ai naughtylist [Username or DisplayName]." end
+    local player, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    if not player and reason and reason:find("More than one player", 1, true) then
+        return false, reason
+    end
+    if player then
+        Naughtylist["uid:" .. tostring(player.UserId)] = true
+        Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] = true
+        Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] = true
+        return true, AI_FUNCTIONS.GetPlayerName(player) .. " added to the naughty list. They can still chat, but AI replies will be silly or evasive."
+    end
+    Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(clean)] = true
+    return true, clean .. " added to the naughty list."
+end
+
+AI_FUNCTIONS.RemoveNaughtyIdentifier = function(identifier)
+    local clean = AI_FUNCTIONS.Trim(identifier)
+    if clean == "" then return false, "Use /ai unnaughtylist [Username or DisplayName]." end
+    local player = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(clean)
+    if player then
+        Naughtylist["uid:" .. tostring(player.UserId)] = nil
+        Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.Name)] = nil
+        Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] = nil
+        return true, AI_FUNCTIONS.GetPlayerName(player) .. " removed from the naughty list."
+    end
+    Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(clean)] = nil
+    return true, clean .. " removed from the naughty list."
+end
+
+--========================================
+-- LOCAL PLAYER ESP
+--========================================
+
+AI_FUNCTIONS.RemovePlayerESP = function(player)
+    local objects = espObjects[player]
+    if not objects then
+        return
+    end
+
+    for _, instance in ipairs(objects) do
+        pcall(function()
+            instance:Destroy()
+        end)
+    end
+    espObjects[player] = nil
+end
+
+AI_FUNCTIONS.BuildPlayerESP = function(player)
+    if not espActive or not player or player == LocalPlayer then
+        return
+    end
+
+    local character = player.Character
+    if not character or not character.Parent then
+        return
+    end
+
+    AI_FUNCTIONS.RemovePlayerESP(player)
+
+    local head = character:FindFirstChild("Head")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local adornee = head or root
+    if not adornee then
+        return
+    end
+
+    local created = {}
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "AI_LocalESP_Highlight"
+    highlight.Adornee = character
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.FillTransparency = 0.72
+    highlight.OutlineTransparency = 0
+    highlight.Parent = character
+    AI_FUNCTIONS.Append(created, highlight)
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "AI_LocalESP_Label"
+    billboard.Adornee = adornee
+    billboard.AlwaysOnTop = true
+    billboard.LightInfluence = 0
+    billboard.MaxDistance = 10000
+    billboard.Size = UDim2.new(0, 190, 0, 34)
+    billboard.StudsOffset = Vector3.new(0, 2.7, 0)
+    billboard.Parent = character
+    AI_FUNCTIONS.Append(created, billboard)
+
+    local label = Instance.new("TextLabel")
+    label.Name = "PlayerName"
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.fromScale(1, 1)
+    label.Font = Enum.Font.GothamBold
+    label.Text = AI_FUNCTIONS.GetPlayerName(player) .. "  (" .. player.Name .. ")"
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.TextSize = 13
+    label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    label.TextStrokeTransparency = 0.15
+    label.Parent = billboard
+
+    espObjects[player] = created
+end
+
+AI_FUNCTIONS.ConnectPlayerESP = function(player)
+    if not espActive or player == LocalPlayer or espPlayerConnections[player] then
+        return
+    end
+
+    espPlayerConnections[player] = player.CharacterAdded:Connect(function()
+        task.wait(0.35)
+        AI_FUNCTIONS.BuildPlayerESP(player)
+    end)
+
+    if player.Character then
+        task.spawn(function()
+            AI_FUNCTIONS.BuildPlayerESP(player)
+        end)
+    end
+end
+
+AI_FUNCTIONS.StopESP = function()
+    espActive = false
+
+    if espAddedConnection then
+        espAddedConnection:Disconnect()
+        espAddedConnection = nil
+    end
+    if espRemovingConnection then
+        espRemovingConnection:Disconnect()
+        espRemovingConnection = nil
+    end
+
+    for player, connection in pairs(espPlayerConnections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+        espPlayerConnections[player] = nil
+    end
+
+    for player in pairs(espObjects) do
+        AI_FUNCTIONS.RemovePlayerESP(player)
+    end
+end
+
+AI_FUNCTIONS.StartESP = function()
+    if espActive then
+        AI_FUNCTIONS.SendAI("ESP is already on. Use /ai esp off to disable it.")
+        return
+    end
+
+    espActive = true
+    for _, player in ipairs(Players:GetPlayers()) do
+        AI_FUNCTIONS.ConnectPlayerESP(player)
+    end
+
+    espAddedConnection = Players.PlayerAdded:Connect(function(player)
+        AI_FUNCTIONS.ConnectPlayerESP(player)
+    end)
+    espRemovingConnection = Players.PlayerRemoving:Connect(function(player)
+        AI_FUNCTIONS.RemovePlayerESP(player)
+        local connection = espPlayerConnections[player]
+        if connection then
+            connection:Disconnect()
+            espPlayerConnections[player] = nil
+        end
+    end)
+
+    AI_FUNCTIONS.SendAI("ESP on. Other players are highlighted locally, including through walls. Use /ai esp off to turn it off.")
+end
+
+AI_FUNCTIONS.GoToPlayer = function(query)
+    if StopMimic then StopMimic() end
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    if targetPlayer == LocalPlayer then
+        AI_FUNCTIONS.SendAI("I'm already at your character.")
+        return
+    end
+
+    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0
+        or not root or not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("I can't teleport because one of the characters isn't available.")
+        return
+    end
+
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+
+    local destination = targetRoot.CFrame * CFrame.new(0, 0, 4)
+    root.CFrame = destination
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    AI_FUNCTIONS.SendAI("Teleported near " .. AI_FUNCTIONS.GetPlayerName(targetPlayer) .. ".")
+end
+
+AI_FUNCTIONS.ClearCopiedChatQueue = function()
+    copiedChatQueue = {}
+    copiedChatQueueHead = 1
+    copiedChatQueueTail = 0
+end
+
+AI_FUNCTIONS.SetCopyChatTarget = function(query)
+    if AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(query)) == "off" or AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(query)) == "stop" then
+        local oldTarget = copiedChatTarget
+        copiedChatTarget = nil
+        AI_FUNCTIONS.ClearCopiedChatQueue()
+        if oldTarget then
+            AI_FUNCTIONS.SendAI("Stopped relaying " .. AI_FUNCTIONS.GetPlayerName(oldTarget) .. "'s chat.")
+        else
+            AI_FUNCTIONS.SendAI("Chat copying is already off.")
+        end
+        return
+    end
+
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    if targetPlayer == LocalPlayer then
+        AI_FUNCTIONS.SendAI("Choose another player's public chat to relay.")
+        return
+    end
+
+    -- Discard any not-yet-sent messages from the previous target.
+    AI_FUNCTIONS.ClearCopiedChatQueue()
+    copiedChatTarget = targetPlayer
+    copiedChatSeen = {}
+    AI_FUNCTIONS.SendAI("Now relaying " .. AI_FUNCTIONS.GetPlayerName(targetPlayer) .. "'s public chat through your account using the format [DisplayName]: message. Other players can see the relayed messages. Use /ai copychat off to stop.")
+end
+
+AI_FUNCTIONS.StartCopiedChatQueueWorker = function()
+    if copiedChatQueueRunning then
+        return
+    end
+
+    copiedChatQueueRunning = true
+    task.spawn(function()
+        while copiedChatQueueHead <= copiedChatQueueTail do
+            local outgoing = copiedChatQueue[copiedChatQueueHead]
+            copiedChatQueue[copiedChatQueueHead] = nil
+            copiedChatQueueHead = copiedChatQueueHead + 1
+
+            local channel = AI_FUNCTIONS.GetChatChannel()
+            if channel and outgoing then
+                local sent, sendError = pcall(function()
+                    channel:SendAsync(outgoing)
+                end)
+                if not sent then
+                    warn("[AI] Could not relay copied chat: " .. tostring(sendError))
+                end
+            else
+                warn("[AI] Cannot relay copied chat because no chat channel is available.")
+            end
+
+            task.wait(COPIED_CHAT_SEND_DELAY)
+        end
+
+        copiedChatQueue = {}
+        copiedChatQueueHead = 1
+        copiedChatQueueTail = 0
+        copiedChatQueueRunning = false
+
+        -- Recheck after releasing the worker flag in case new text arrived.
+        if copiedChatQueueHead <= copiedChatQueueTail then
+            AI_FUNCTIONS.StartCopiedChatQueueWorker()
+        end
+    end)
+end
+
+AI_FUNCTIONS.QueueCopiedChatAsOwner = function(speaker, clean)
+    local prefix = "[" .. AI_FUNCTIONS.GetPlayerName(speaker) .. "]: "
+    local maxBodyLength = math.max(40, COPIED_CHAT_MAX_MESSAGE_LENGTH - #prefix)
+    local remaining = clean
+
+    while #remaining > 0 do
+        local piece
+        if #remaining <= maxBodyLength then
+            piece = remaining
+            remaining = ""
+        else
+            local candidate = remaining:sub(1, maxBodyLength)
+            local splitAt = candidate:match(".*()%s")
+            if splitAt and splitAt > 1 then
+                piece = AI_FUNCTIONS.Trim(remaining:sub(1, splitAt - 1))
+                remaining = AI_FUNCTIONS.Trim(remaining:sub(splitAt + 1))
+            else
+                piece = candidate
+                remaining = AI_FUNCTIONS.Trim(remaining:sub(maxBodyLength + 1))
+            end
+        end
+
+        if piece ~= "" then
+            if copiedChatQueueTail - copiedChatQueueHead + 1 >= COPIED_CHAT_MAX_QUEUE then
+                warn("[AI] CopyChat relay queue is full; some incoming text was skipped.")
+                return
+            end
+            copiedChatQueueTail = copiedChatQueueTail + 1
+            copiedChatQueue[copiedChatQueueTail] = prefix .. piece
+        end
+    end
+
+    AI_FUNCTIONS.StartCopiedChatQueueWorker()
+end
+
+AI_FUNCTIONS.HandleCopiedChatMessage = function(speaker, messageText)
+    if not copiedChatTarget or speaker ~= copiedChatTarget or type(messageText) ~= "string" then
+        return
+    end
+    local clean = AI_FUNCTIONS.Trim(messageText):gsub("[%c]", " "):gsub("%s+", " ")
+    if clean == "" then
+        return
+    end
+
+    -- TextChatService and legacy Chatted may report the same public message.
+    local key = tostring(speaker.UserId) .. "|" .. clean
+    local now = os.clock()
+    if copiedChatSeen[key] and now - copiedChatSeen[key] < 1.25 then
+        return
+    end
+    copiedChatSeen[key] = now
+    for oldKey, seenAt in pairs(copiedChatSeen) do
+        if now - seenAt > 8 then
+            copiedChatSeen[oldKey] = nil
+        end
+    end
+
+    -- Re-send through the owner's chat account, clearly attributing the source.
+    AI_FUNCTIONS.QueueCopiedChatAsOwner(speaker, clean)
+end
+
+AI_FUNCTIONS.StartOrbit = function(query, requestedSpeed)
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+
+    if targetPlayer == LocalPlayer then
+        AI_FUNCTIONS.SendAI("I can't orbit around myself. Give me another player's name.")
+        return
+    end
+
+    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+    if not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("That player's character isn't available right now.")
+        return
+    end
+
+    local chosenSpeed = tonumber(requestedSpeed) or ORBIT_DEFAULT_SPEED
+    if chosenSpeed <= 0 then
+        AI_FUNCTIONS.SendAI("Orbit speed must be a positive number.")
+        return
+    end
+    chosenSpeed = math.clamp(chosenSpeed, ORBIT_MIN_SPEED, ORBIT_MAX_SPEED)
+
+    StopCar()
+    StopFly()
+    AI_FUNCTIONS.StopCustomAnimation()
+    StopSpin()
+    StopMovement()
+
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or not root or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("I can't start orbiting right now.")
+        return
+    end
+
+    -- Keep the current side of the target, but snap to the orbit radius immediately.
+    local initialOffset = Vector3.new(
+        root.Position.X - targetRoot.Position.X,
+        0,
+        root.Position.Z - targetRoot.Position.Z
+    )
+    if initialOffset.Magnitude > 0.1 then
+        orbitAngle = math.atan2(initialOffset.Z, initialOffset.X)
+    else
+        orbitAngle = 0
+    end
+    orbitHeightOffset = math.clamp(root.Position.Y - targetRoot.Position.Y, -4, 4)
+    orbitSpeedDegrees = chosenSpeed
+    orbitTargetPlayer = targetPlayer
+    movementActive = true
+    movementMode = "orbit"
+    movementToken = movementToken + 1
+    activeWorldDirection = Vector3.zero
+
+    local firstOffset = Vector3.new(
+        math.cos(orbitAngle) * ORBIT_RADIUS,
+        orbitHeightOffset,
+        math.sin(orbitAngle) * ORBIT_RADIUS
+    )
+    local firstPosition = targetRoot.Position + firstOffset
+    root.CFrame = CFrame.lookAt(firstPosition, targetRoot.Position + Vector3.new(0, 1.5, 0))
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+
+    AI_FUNCTIONS.TakeCameraControl()
+    AI_FUNCTIONS.BindMovementController()
+    humanoid.AutoRotate = false
+
+    AI_FUNCTIONS.SendAI(string.format(
+        "Orbiting around %s at %g degrees per second. Use /ai orbit off to stop.",
+        AI_FUNCTIONS.GetPlayerName(targetPlayer), orbitSpeedDegrees
+    ))
+end
+
+--========================================
+-- COLLISION MESSAGE
+--========================================
+
+AI_FUNCTIONS.BindHitDetection = function(character)
+    if touchConnection then
+        touchConnection:Disconnect()
+        touchConnection = nil
+    end
+
+    local root = character:WaitForChild("HumanoidRootPart", 10)
+    if not root then
+        return
+    end
+
+    touchConnection = root.Touched:Connect(function(hit)
+        -- Collision reactions belong to autopilot only. Orbit, exploration,
+        -- spin, and manual movement must not trigger the "Ow! That hurts!" line.
+        if not movementActive or movementMode ~= "autopilot"
+            or not hit or not hit:IsA("BasePart") then
+            return
+        end
+
+        if not hit.CanCollide or hit:IsDescendantOf(character) then
+            return
+        end
+
+        local model = hit:FindFirstAncestorOfClass("Model")
+        if model and model:FindFirstChildOfClass("Humanoid") then
+            return
+        end
+
+        if hit.Position.Y < root.Position.Y - 2.5 then
+            return
+        end
+
+        if os.clock() - lastHitTime < HIT_COOLDOWN then
+            return
+        end
+
+        lastHitTime = os.clock()
+        AI_FUNCTIONS.SendAI("Ow! That hurts!")
+    end)
+end
+
+--========================================
+-- LOCAL MOVEMENT SETTINGS + COMMAND HELP
+--========================================
+
+AI_FUNCTIONS.SetWalkSpeedFromCommand = function(rawValue)
+    local value = tonumber(rawValue)
+    if not value or value <= 0 then
+        AI_FUNCTIONS.SendAI("Use /ai speed [number], from 1 to 250.")
+        return
+    end
+    if value > 250 then
+        AI_FUNCTIONS.SendAI("WalkSpeed must be between 1 and 250.")
+        return
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready yet.")
+        return
+    end
+
+    local ok, err = pcall(function()
+        humanoid.WalkSpeed = value
+    end)
+    if ok then
+        AI_FUNCTIONS.SendAI("WalkSpeed set to " .. tostring(value) .. ".")
+    else
+        warn("[AI] Could not set WalkSpeed: " .. tostring(err))
+        AI_FUNCTIONS.SendAI("I couldn't change WalkSpeed in this game.")
+    end
+end
+
+AI_FUNCTIONS.SetJumpPowerFromCommand = function(rawValue)
+    local value = tonumber(rawValue)
+    if not value or value <= 0 then
+        AI_FUNCTIONS.SendAI("Use /ai jump [number], from 1 to 250.")
+        return
+    end
+    if value > 250 then
+        AI_FUNCTIONS.SendAI("JumpPower must be between 1 and 250.")
+        return
+    end
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready yet.")
+        return
+    end
+
+    local ok, err = pcall(function()
+        humanoid.UseJumpPower = true
+        humanoid.JumpPower = value
+    end)
+    if ok then
+        AI_FUNCTIONS.SendAI("JumpPower set to " .. tostring(value) .. ".")
+    else
+        warn("[AI] Could not set JumpPower: " .. tostring(err))
+        AI_FUNCTIONS.SendAI("I couldn't change JumpPower in this game.")
+    end
+end
+
+AI_FUNCTIONS.SetSitState = function(shouldSit)
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready.")
+        return
+    end
+
+    if shouldSit then
+        if StopMimic then StopMimic() end
+        StopCar()
+        StopFly()
+        StopMovement()
+        StopSpin()
+        AI_FUNCTIONS.StopCustomAnimation()
+        local ok = pcall(function()
+            humanoid.Sit = true
+        end)
+        AI_FUNCTIONS.SendAI(ok and "Sitting." or "This game blocked sitting.")
+    else
+        local ok = pcall(function()
+            humanoid.Sit = false
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        AI_FUNCTIONS.SendAI(ok and "Standing." or "I couldn't stand up here.")
+    end
+end
+
+AI_FUNCTIONS.SetCrouchState = function(enabled, silent)
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready.")
+        return
+    end
+
+    if enabled then
+        if crouchActive then
+            if not silent then AI_FUNCTIONS.SendAI("Already crouching.") end
+            return
+        end
+        if humanoid.RigType ~= Enum.HumanoidRigType.R15 then
+            if not silent then AI_FUNCTIONS.SendAI("Crouch posture is supported only on R15 avatars.") end
+            return
+        end
+        crouchSavedHipHeight = humanoid.HipHeight
+        crouchSavedWalkSpeed = humanoid.WalkSpeed
+        local ok = pcall(function()
+            humanoid.HipHeight = math.max(0, crouchSavedHipHeight - 0.7)
+            humanoid.WalkSpeed = math.max(6, crouchSavedWalkSpeed * 0.55)
+        end)
+        if ok then
+            crouchActive = true
+            if not silent then AI_FUNCTIONS.SendAI("Crouch on. Use /ai crouch off or /ai stand to restore.") end
+        else
+            crouchSavedHipHeight = nil
+            crouchSavedWalkSpeed = nil
+            if not silent then AI_FUNCTIONS.SendAI("This game blocked crouch changes.") end
+        end
+    else
+        if not crouchActive then
+            if not silent then AI_FUNCTIONS.SendAI("Crouch is already off.") end
+            return
+        end
+        local ok = pcall(function()
+            if crouchSavedHipHeight then humanoid.HipHeight = crouchSavedHipHeight end
+            if crouchSavedWalkSpeed then humanoid.WalkSpeed = crouchSavedWalkSpeed end
+        end)
+        crouchActive = false
+        crouchSavedHipHeight = nil
+        crouchSavedWalkSpeed = nil
+        if not silent then
+            AI_FUNCTIONS.SendAI(ok and "Crouch off." or "I couldn't restore the normal posture.")
+        end
+    end
+end
+
+AI_FUNCTIONS.PlayDefaultEmote = function(emoteName)
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character isn't ready.")
+        return
+    end
+    local ok, played = pcall(function()
+        return humanoid:PlayEmote(emoteName)
+    end)
+    if ok and played then
+        AI_FUNCTIONS.SendAI(emoteName:sub(1, 1):upper() .. emoteName:sub(2) .. ".")
+    else
+        AI_FUNCTIONS.SendAI("This avatar or game doesn't support the " .. emoteName .. " emote.")
+    end
+end
+
+AI_FUNCTIONS.ListServerPlayers = function()
+    local rows = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        local label = AI_FUNCTIONS.GetPlayerName(player) .. " (" .. player.Name .. ")"
+        if player == LocalPlayer then label = label .. " - you" end
+        AI_FUNCTIONS.Append(rows, label)
+    end
+    if #rows == 0 then
+        AI_FUNCTIONS.SendAI("No players found.")
+    else
+        AI_FUNCTIONS.SendAI("Players here: " .. table.concat(rows, "; "))
+    end
+end
+
+AI_FUNCTIONS.InspectPlayer = function(query)
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    local character, humanoid, root = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+    if not character or not humanoid or not root then
+        AI_FUNCTIONS.SendAI(AI_FUNCTIONS.GetPlayerName(targetPlayer) .. "'s character isn't loaded.")
+        return
+    end
+
+    local rigName = tostring(humanoid.RigType):gsub("Enum.HumanoidRigType%.", "")
+    local details = {
+        AI_FUNCTIONS.GetPlayerName(targetPlayer) .. " (" .. targetPlayer.Name .. ")",
+        "Health " .. math.floor(humanoid.Health) .. "/" .. math.floor(humanoid.MaxHealth),
+        rigName
+    }
+    if targetPlayer ~= LocalPlayer then
+        local _, _, myRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if myRoot then
+            AI_FUNCTIONS.Append(details, string.format("%.0f studs away", (root.Position - myRoot.Position).Magnitude))
+        end
+    end
+    local equipped, backpackTools, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(targetPlayer)
+    AI_FUNCTIONS.Append(details, "Equipped: " .. (#equipped > 0 and table.concat(equipped, ", ") or "none detected"))
+    if backpackVisible then
+        AI_FUNCTIONS.Append(details, "Backpack: " .. (#backpackTools > 0 and table.concat(backpackTools, ", ") or "none detected"))
+    else
+        AI_FUNCTIONS.Append(details, "Backpack contents are not visible to this client")
+    end
+    AI_FUNCTIONS.SendAI(table.concat(details, ". ") .. ".")
+end
+
+AI_FUNCTIONS.StartFollow = function(query)
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    if targetPlayer == LocalPlayer then
+        AI_FUNCTIONS.SendAI("I'm already at your character.")
+        return
+    end
+    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+    local _, humanoid, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0
+        or not root or not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("I can't follow because one of the characters isn't ready.")
+        return
+    end
+
+    if StopMimic then StopMimic() end
+    StopCar()
+    StopFly()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+    StopMovement()
+
+    movementActive = true
+    movementMode = "follow"
+    followTargetPlayer = targetPlayer
+    followStopQueued = false
+    movementToken = movementToken + 1
+    AI_FUNCTIONS.TakeCameraControl()
+    AI_FUNCTIONS.BindMovementController()
+    AI_FUNCTIONS.SendAI("Following " .. AI_FUNCTIONS.GetPlayerName(targetPlayer) .. ". Use /ai stop to stop.")
+end
+
+StopMimic = function()
+    if mimicConnection then
+        mimicConnection:Disconnect()
+        mimicConnection = nil
+    end
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if humanoid then
+        pcall(function()
+            humanoid:Move(Vector3.zero, false)
+            if mimicSavedWalkSpeed then humanoid.WalkSpeed = mimicSavedWalkSpeed end
+        end)
+    end
+    mimicTargetPlayer = nil
+    mimicSavedWalkSpeed = nil
+    mimicTargetWasAir = false
+end
+
+AI_FUNCTIONS.StartMimic = function(query)
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    if targetPlayer == LocalPlayer then
+        AI_FUNCTIONS.SendAI("I can't mimic myself.")
+        return
+    end
+    local _, targetHumanoid, targetRoot = AI_FUNCTIONS.GetCharacterParts(targetPlayer)
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not targetRoot or not targetHumanoid or targetHumanoid.Health <= 0 or not humanoid then
+        AI_FUNCTIONS.SendAI("That player's character isn't ready.")
+        return
+    end
+
+    StopMimic()
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+    local _, currentHumanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not currentHumanoid then
+        AI_FUNCTIONS.SendAI("Your character isn't ready.")
+        return
+    end
+    mimicTargetPlayer = targetPlayer
+    mimicSavedWalkSpeed = currentHumanoid.WalkSpeed
+    mimicTargetWasAir = false
+
+    mimicConnection = RunService.RenderStepped:Connect(function()
+        local trackedPlayer = mimicTargetPlayer
+        local _, trackedHumanoid, trackedRoot = AI_FUNCTIONS.GetCharacterParts(trackedPlayer)
+        local _, current = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not trackedPlayer or trackedPlayer.Parent ~= Players or not trackedHumanoid
+            or not trackedRoot or trackedHumanoid.Health <= 0 or not current or current.Health <= 0 then
+            StopMimic()
+            AI_FUNCTIONS.SendAI("Mimic stopped; the player is unavailable.")
+            return
+        end
+
+        local velocity = trackedRoot.AssemblyLinearVelocity
+        local flatVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+        current.WalkSpeed = math.clamp(trackedHumanoid.WalkSpeed, 0, 100)
+        current.AutoRotate = true
+        if flatVelocity.Magnitude > 0.7 then
+            current:Move(flatVelocity.Unit, false)
+        else
+            current:Move(Vector3.zero, false)
+        end
+
+        local targetInAir = trackedHumanoid.FloorMaterial == Enum.Material.Air
+        if targetInAir and not mimicTargetWasAir and velocity.Y > 2
+            and current.FloorMaterial ~= Enum.Material.Air then
+            current.Jump = true
+        end
+        mimicTargetWasAir = targetInAir
+    end)
+    AI_FUNCTIONS.SendAI("Mimicking " .. AI_FUNCTIONS.GetPlayerName(targetPlayer) .. ". Use /ai mimic off to stop.")
+end
+
+AI_FUNCTIONS.QueueJoke = function()
+    AI_FUNCTIONS.QueueQuestion("Tell one short, friendly, PG-rated joke in one sentence.", LocalPlayer)
+end
+
+AI_FUNCTIONS.QueueCompliment = function(query)
+    local targetPlayer, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(query)
+    if not targetPlayer then
+        AI_FUNCTIONS.SendAI(reason)
+        return
+    end
+    AI_FUNCTIONS.QueueQuestion(
+        "Write one short, friendly, PG-rated compliment addressed to " .. AI_FUNCTIONS.GetPlayerName(targetPlayer)
+        .. ". Do not comment on physical appearance or sensitive personal traits.",
+        LocalPlayer
+    )
+end
+
+AI_FUNCTIONS.QueueDescribe = function()
+    AI_FUNCTIONS.QueueQuestion(
+        "Describe what is directly in front of my camera in this game. Use only the live game context you receive; if there is not enough information, say that clearly.",
+        LocalPlayer
+    )
+end
+
+AI_FUNCTIONS.QueueObjective = function()
+    AI_FUNCTIONS.QueueQuestion(
+        "What is my likely objective in this game right now? Use only detectable game context and visible clues. Do not guess; say when the objective cannot be determined.",
+        LocalPlayer
+    )
+end
+
+AI_FUNCTIONS.QueueToolInfo = function()
+    AI_FUNCTIONS.QueueQuestion(
+        "What tool am I currently holding, and what tools are in my inventory? Use the live character context.",
+        LocalPlayer
+    )
+end
+
+AI_FUNCTIONS.SendAnnouncement = function(message)
+    local clean = AI_FUNCTIONS.Trim(message):gsub("[%c]", " "):gsub("%s+", " ")
+    if clean == "" then
+        AI_FUNCTIONS.SendAI("Use /ai announce [message].")
+        return
+    end
+    if #clean > 150 then clean = clean:sub(1, 147) .. "..." end
+    AI_FUNCTIONS.SendAI(clean)
+end
+
+AI_FUNCTIONS.SendCommandInfo = function()
+    AI_FUNCTIONS.SendAI("Prefix: /ai prefix ! changes /ai to !ai; use !ai prefix reset to restore. New: /ai follow [player], /ai mimic [player] or /ai mimic off, /ai players, /ai inspect [player], /ai describe, /ai objective, /ai tool, /ai come [player].")
+    AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message].")
+    AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, noclip (toggle; on/off), orbitparts (visual copies; on/off), goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
+end
+
+AI_FUNCTIONS.ResetOwnCharacter = function()
+    if StopMimic then StopMimic() end
+    AI_FUNCTIONS.SetCrouchState(false, true)
+    StopCar()
+    StopFly()
+    StopMovement()
+    StopSpin()
+    AI_FUNCTIONS.StopCustomAnimation()
+
+    local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+    if not humanoid or humanoid.Health <= 0 then
+        AI_FUNCTIONS.SendAI("Your character is already unavailable.")
+        return
+    end
+
+    AI_FUNCTIONS.SendAI("Resetting my character.")
+    -- Setting Humanoid.Health to zero is sufficient to reset the character.
+    -- Do not call Model:BreakJoints(): Roblox marks it deprecated, and it can
+    -- produce unnecessary joint-related warnings with newer avatar rigs.
+    local resetOK, resetError = pcall(function()
+        humanoid.Health = 0
+    end)
+    if not resetOK then
+        warn("[AI] Could not reset character cleanly: " .. tostring(resetError))
+    end
+end
+
+AI_FUNCTIONS.QueueOriginalSong = function(songName)
+    local title = AI_FUNCTIONS.Trim(songName)
+    if title == "" then
+        AI_FUNCTIONS.SendAI("Use /ai sing [song name]. I can make a short original song about its general theme, but I can't reproduce copyrighted lyrics.")
+        return
+    end
+
+    AI_FUNCTIONS.QueueQuestion(
+        "Create a short original 4-line song inspired only by the broad theme or mood associated with the song title: "
+        .. title .. ". Do not search for, quote, reproduce, or closely imitate the real song's lyrics. Make new wording and clearly present it as an original version.",
+        LocalPlayer
+    )
+end
+
+AI_FUNCTIONS.QueueFriendlyRoast = function()
+    AI_FUNCTIONS.QueueQuestion(
+        "Give me one playful, friendly, PG-rated roast. Keep it light, avoid appearance, body, identity, protected traits, threats, or genuinely hurtful insults. One sentence only.",
+        LocalPlayer
+    )
+end
+
+--========================================
+-- REJOIN / PUBLIC SERVER HOP
+--========================================
+
+AI_FUNCTIONS.RequestServerListPage = function(placeId, cursor)
+    local url = "https://games.roblox.com/v1/games/" .. tostring(placeId)
+        .. "/servers/Public?sortOrder=Asc&limit=100"
+    if cursor and cursor ~= "" then
+        url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+    end
+
+    local body = nil
+    local requestError = nil
+
+    if type(httpRequest) == "function" then
+        local ok, response = pcall(function()
+            return httpRequest({
+                Url = url,
+                Method = "GET",
+                Headers = { ["Accept"] = "application/json" }
+            })
+        end)
+        if ok and response then
+            if type(response) == "string" then
+                body = response
+            elseif type(response) == "table" then
+                local statusCode = tonumber(response.StatusCode or response.Status)
+                if statusCode and (statusCode < 200 or statusCode >= 300) then
+                    requestError = "Roblox server-list request returned HTTP " .. tostring(statusCode) .. "."
+                else
+                    body = response.Body or response.body
+                end
+            end
+        elseif not ok then
+            requestError = tostring(response)
+        end
+    end
+
+    if (type(body) ~= "string" or body == "") then
+        local ok, result = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if ok and type(result) == "string" then
+            body = result
+        elseif not requestError then
+            requestError = tostring(result)
+        end
+    end
+
+    if type(body) ~= "string" or body == "" then
+        return nil, requestError or "No HTTP response was available."
+    end
+
+    local decodeOK, decoded = pcall(function()
+        return HttpService:JSONDecode(body)
+    end)
+    if not decodeOK or type(decoded) ~= "table" then
+        return nil, "Roblox returned an unreadable server list."
+    end
+
+    return decoded
+end
+
+AI_FUNCTIONS.RejoinCurrentServer = function()
+    if teleportPending then
+        AI_FUNCTIONS.SendAI("A teleport is already in progress.")
+        return
+    end
+
+    teleportPending = true
+    local autoloadQueued, autoloadReason = AI_FUNCTIONS.QueueScriptAutoload()
+    if autoloadQueued then
+        AI_FUNCTIONS.SendAI("Rejoining this server. Script autoload is queued.")
+    else
+        warn("[AI] Autoload was not queued: " .. tostring(autoloadReason))
+        AI_FUNCTIONS.SendAI("Rejoining this server. Autoload is not configured: " .. tostring(autoloadReason) .. ".")
+    end
+    task.delay(0.8, function()
+        local ok, err = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        end)
+        if not ok then
+            teleportPending = false
+            warn("[AI] Rejoin failed: " .. tostring(err))
+            AI_FUNCTIONS.SendAI("Rejoin failed: " .. tostring(err))
+        end
+    end)
+end
+
+pcall(function()
+    TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+        if player == LocalPlayer then
+            teleportPending = false
+            local reason = errorMessage or teleportResult or "Unknown teleport error"
+            warn("[AI] Teleport initialization failed: " .. tostring(reason))
+            AI_FUNCTIONS.SendAI("Teleport failed: " .. tostring(reason))
+        end
+    end)
+end)
+
+AI_FUNCTIONS.StartServerHop = function()
+    if teleportPending then
+        AI_FUNCTIONS.SendAI("A teleport is already in progress.")
+        return
+    end
+
+    teleportPending = true
+    AI_FUNCTIONS.SendAI("Searching for another public server...")
+
+    task.spawn(function()
+        local candidates = {}
+        local cursor = nil
+        local lastError = nil
+
+        -- Check a few pages so a different server can still be found when the
+        -- first page is mostly full or includes the current instance.
+        for pageNumber = 1, 3 do
+            local page, pageError = AI_FUNCTIONS.RequestServerListPage(game.PlaceId, cursor)
+            if not page then
+                lastError = pageError
+                break
+            end
+
+            if type(page.data) == "table" then
+                for _, server in ipairs(page.data) do
+                    local serverId = server and server.id
+                    local playing = tonumber(server and server.playing)
+                    local maxPlayers = tonumber(server and server.maxPlayers)
+                    if type(serverId) == "string"
+                        and serverId ~= ""
+                        and serverId ~= game.JobId
+                        and playing and maxPlayers
+                        and playing < maxPlayers then
+                        AI_FUNCTIONS.Append(candidates, {
+                            id = serverId,
+                            playing = playing,
+                            maxPlayers = maxPlayers
+                        })
+                    end
+                end
+            end
+
+            cursor = page.nextPageCursor
+            if type(cursor) ~= "string" or cursor == "" then
+                break
+            end
+        end
+
+        if #candidates == 0 then
+            teleportPending = false
+            if lastError then
+                warn("[AI] Server hop lookup failed: " .. tostring(lastError))
+                AI_FUNCTIONS.SendAI("I couldn't load the public server list. Check that HTTP requests are available, then try again.")
+            else
+                AI_FUNCTIONS.SendAI("I couldn't find another available public server for this place.")
+            end
+            return
+        end
+
+        -- Prefer less crowded servers, then choose randomly among the least
+        -- crowded group to avoid repeatedly targeting the same full instances.
+        table.sort(candidates, function(a, b)
+            return (a.playing / a.maxPlayers) < (b.playing / b.maxPlayers)
+        end)
+        local topCount = math.min(12, #candidates)
+        local target = candidates[math.random(1, topCount)]
+
+        local autoloadQueued, autoloadReason = AI_FUNCTIONS.QueueScriptAutoload()
+        if autoloadQueued then
+            AI_FUNCTIONS.SendAI("Found another server. Script autoload is queued; joining now...")
+        else
+            warn("[AI] Autoload was not queued: " .. tostring(autoloadReason))
+            AI_FUNCTIONS.SendAI("Found another server. Joining now, but autoload is not configured: " .. tostring(autoloadReason) .. ".")
+        end
+        task.wait(0.8)
+        local ok, err = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, target.id, LocalPlayer)
+        end)
+        if not ok then
+            teleportPending = false
+            warn("[AI] Server hop failed: " .. tostring(err))
+            AI_FUNCTIONS.SendAI("Server hop failed: " .. tostring(err))
+        end
+    end)
+end
+
+--========================================
+-- OWNER COMMANDS
+--========================================
+
+AI_FUNCTIONS.HandleOwnerCommand = function(args)
+    local lower = AI_FUNCTIONS.SafeLower(args)
+
+    -- Only the owner can enable/disable remote control by whitelisted users.
+    -- The active command marker is handled by ProcessChat, so this works with
+    -- /ai whitelist Control On or !ai whitelist Control On after prefix changes.
+    if lower == "whitelist control on" then
+        whitelistControlEnabled = true
+        AI_FUNCTIONS.SendAI("Whitelist control ON. Whitelisted users can control only your character. Turn it off with " .. AI_COMMAND_PREFIX .. "ai whitelist Control Off.")
+        return true
+    elseif lower == "whitelist control off" then
+        whitelistControlEnabled = false
+        AI_FUNCTIONS.SendAI("Whitelist control OFF. Whitelisted users can no longer control your character.")
+        return true
+    elseif lower == "whitelist control" then
+        AI_FUNCTIONS.SendAI("Whitelist control is " .. (whitelistControlEnabled and "ON" or "OFF") .. ". Use " .. AI_COMMAND_PREFIX .. "ai whitelist Control On/Off.")
+        return true
+    end
+
+    if lower == "disable cooldown" then
+        cooldownEnabled = false
+        commandCooldowns = {}
+        deniedCooldowns = {}
+        AI_FUNCTIONS.SendAI("AI command cooldowns disabled.")
+        return true
+    elseif lower == "enable cooldown" then
+        cooldownEnabled = true
+        AI_FUNCTIONS.SendAI("AI command cooldowns enabled: 5 seconds for whitelisted users and 10 seconds between denial messages for others.")
+        return true
+    elseif lower == "naughtylist" then
+        AI_FUNCTIONS.SendAI("Use " .. AI_COMMAND_PREFIX .. "ai naughtylist [Username] to add someone, or " .. AI_COMMAND_PREFIX .. "ai unnaughtylist [Username] to remove them.")
+        return true
+    elseif lower:match("^naughtylist%s+.+$") then
+        local target = AI_FUNCTIONS.Trim(args:match("^[Nn][Aa][Uu][Gg][Hh][Tt][Yy][Ll][Ii][Ss][Tt]%s+(.+)$"))
+        local ok, message = AI_FUNCTIONS.AddNaughtyIdentifier(target)
+        AI_FUNCTIONS.SendAI(message)
+        return true
+    elseif lower:match("^unnaughtylist%s+.+$") then
+        local target = AI_FUNCTIONS.Trim(args:match("^[Uu][Nn][Nn][Aa][Uu][Gg][Hh][Tt][Yy][Ll][Ii][Ss][Tt]%s+(.+)$"))
+        local ok, message = AI_FUNCTIONS.RemoveNaughtyIdentifier(target)
+        AI_FUNCTIONS.SendAI(message)
+        return true
+    end
+
+    -- Change only the marker; the "ai" command name remains required.
+    if lower == "prefix" then
+        AI_FUNCTIONS.SendAI("Current command format: " .. AI_COMMAND_PREFIX .. "ai hello. Use /ai prefix ! to change it, or " .. AI_COMMAND_PREFIX .. "ai prefix reset to restore /ai.")
+        return true
+    elseif lower:match("^prefix%s+.+$") then
+        local requested = AI_FUNCTIONS.Trim(args:match("^[Pp][Rr][Ee][Ff][Ii][Xx]%s+(.+)$"))
+        if AI_FUNCTIONS.SafeLower(requested) == "reset" then
+            AI_COMMAND_PREFIX = "/"
+            AI_FUNCTIONS.SendAI("Prefix reset. Use /ai hello.")
+            return true
+        end
+        if #requested > 3 or requested:find("[%w%s%c]") then
+            AI_FUNCTIONS.SendAI("Choose 1 to 3 symbols only, for example: /ai prefix !")
+            return true
+        end
+        AI_COMMAND_PREFIX = requested
+        AI_FUNCTIONS.SendAI("Prefix changed. Use " .. AI_COMMAND_PREFIX .. "ai hello. The word ai stays in the command.")
+        return true
+    end
+
+    if lower == "rejoin" then
+        AI_FUNCTIONS.RejoinCurrentServer()
+        return true
+    elseif lower == "serverhop" then
+        AI_FUNCTIONS.StartServerHop()
+        return true
+    elseif lower == "esp" then
+        if espActive then
+            AI_FUNCTIONS.StopESP()
+            AI_FUNCTIONS.SendAI("ESP off.")
+        else
+            AI_FUNCTIONS.StartESP()
+        end
+        return true
+    elseif lower == "esp on" then
+        AI_FUNCTIONS.StartESP()
+        return true
+    elseif lower == "esp off" or lower == "esp stop" then
+        if espActive then
+            AI_FUNCTIONS.StopESP()
+            AI_FUNCTIONS.SendAI("ESP off.")
+        else
+            AI_FUNCTIONS.SendAI("ESP is already off.")
+        end
+        return true
+    elseif lower == "car" then
+        if carActive then
+            StopCar()
+            AI_FUNCTIONS.SendAI("Car mode off.")
+        else
+            AI_FUNCTIONS.StartCar()
+        end
+        return true
+    elseif lower == "car on" then
+        AI_FUNCTIONS.StartCar()
+        return true
+    elseif lower == "car off" or lower == "car stop" then
+        if carActive then
+            StopCar()
+            AI_FUNCTIONS.SendAI("Car mode off.")
+        else
+            AI_FUNCTIONS.SendAI("Car mode is already off.")
+        end
+        return true
+    elseif lower == "explode" or lower == "reset" then
+        AI_FUNCTIONS.ResetOwnCharacter()
+        return true
+    elseif lower == "fly" then
+        if flyActive then
+            StopFly()
+            AI_FUNCTIONS.SendAI("Fly off.")
+        else
+            AI_FUNCTIONS.StartFly()
+        end
+        return true
+    elseif lower == "fly on" then
+        if flyActive then
+            AI_FUNCTIONS.SendAI("Fly is already on. Use /ai fly off to stop.")
+        else
+            AI_FUNCTIONS.StartFly()
+        end
+        return true
+    elseif lower == "fly off" or lower == "fly stop" then
+        StopFly()
+        AI_FUNCTIONS.SendAI("Fly off.")
+        return true
+    elseif lower == "roast" then
+        AI_FUNCTIONS.QueueFriendlyRoast()
+        return true
+    elseif lower == "sing" then
+        AI_FUNCTIONS.QueueOriginalSong("")
+        return true
+    elseif lower:match("^sing%s+.+$") then
+        local songName = AI_FUNCTIONS.Trim(args:match("^[Ss][Ii][Nn][Gg]%s+(.+)$"))
+        AI_FUNCTIONS.QueueOriginalSong(songName)
+        return true
+    elseif lower == "copychat" then
+        AI_FUNCTIONS.SendAI("Use /ai copychat [Username or DisplayName] to relay their public chat through your account using [DisplayName]: message, or /ai copychat off to stop.")
+        return true
+    elseif lower:match("^copychat%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Cc][Oo][Pp][Yy][Cc][Hh][Aa][Tt]%s+(.+)$"))
+        AI_FUNCTIONS.SetCopyChatTarget(targetName)
+        return true
+    elseif lower == "goto" then
+        AI_FUNCTIONS.SendAI("Use /ai goto [Username or DisplayName].")
+        return true
+    elseif lower:match("^goto%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Gg][Oo][Tt][Oo]%s+(.+)$"))
+        AI_FUNCTIONS.GoToPlayer(targetName)
+        return true
+    elseif lower == "come" then
+        AI_FUNCTIONS.SendAI("I'm controlling your character already. Use /ai come [player] to teleport near someone.")
+        return true
+    elseif lower:match("^come%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Cc][Oo][Mm][Ee]%s+(.+)$"))
+        AI_FUNCTIONS.GoToPlayer(targetName)
+        return true
+    elseif lower == "circle" then
+        AI_FUNCTIONS.SendAI("Use /ai circle [Username or DisplayName] to orbit around a player.")
+        return true
+    elseif lower:match("^circle%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Cc][Ii][Rr][Cc][Ll][Ee]%s+(.+)$"))
+        AI_FUNCTIONS.StartOrbit(targetName, nil)
+        return true
+    elseif lower == "sit" then
+        AI_FUNCTIONS.SetSitState(true)
+        return true
+    elseif lower == "stand" then
+        AI_FUNCTIONS.SetSitState(false)
+        AI_FUNCTIONS.SetCrouchState(false, true)
+        return true
+    elseif lower == "crouch" or lower == "crouch on" then
+        AI_FUNCTIONS.SetCrouchState(true)
+        return true
+    elseif lower == "crouch off" then
+        AI_FUNCTIONS.SetCrouchState(false)
+        return true
+    elseif lower == "wave" then
+        AI_FUNCTIONS.PlayDefaultEmote("wave")
+        return true
+    elseif lower == "point" then
+        AI_FUNCTIONS.PlayDefaultEmote("point")
+        return true
+    elseif lower == "players" then
+        AI_FUNCTIONS.ListServerPlayers()
+        return true
+    elseif lower == "inspect" then
+        AI_FUNCTIONS.SendAI("Use /ai inspect [Username or DisplayName].")
+        return true
+    elseif lower:match("^inspect%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Ii][Nn][Ss][Pp][Ee][Cc][Tt]%s+(.+)$"))
+        AI_FUNCTIONS.InspectPlayer(targetName)
+        return true
+    elseif lower == "follow" then
+        AI_FUNCTIONS.SendAI("Use /ai follow [Username or DisplayName].")
+        return true
+    elseif lower:match("^follow%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Ff][Oo][Ll][Ll][Oo][Ww]%s+(.+)$"))
+        AI_FUNCTIONS.StartFollow(targetName)
+        return true
+    elseif lower == "mimic off" or lower == "mimic stop" then
+        if mimicTargetPlayer or mimicConnection then
+            StopMimic()
+            AI_FUNCTIONS.SendAI("Mimic off.")
+        else
+            AI_FUNCTIONS.SendAI("Mimic is already off.")
+        end
+        return true
+    elseif lower == "mimic" then
+        AI_FUNCTIONS.SendAI("Use /ai mimic [Username or DisplayName].")
+        return true
+    elseif lower:match("^mimic%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Mm][Ii][Mm][Ii][Cc]%s+(.+)$"))
+        AI_FUNCTIONS.StartMimic(targetName)
+        return true
+    elseif lower == "describe" then
+        AI_FUNCTIONS.QueueDescribe()
+        return true
+    elseif lower == "objective" then
+        AI_FUNCTIONS.QueueObjective()
+        return true
+    elseif lower == "tool" then
+        AI_FUNCTIONS.QueueToolInfo()
+        return true
+    elseif lower == "joke" then
+        AI_FUNCTIONS.QueueJoke()
+        return true
+    elseif lower == "compliment" then
+        AI_FUNCTIONS.SendAI("Use /ai compliment [Username or DisplayName].")
+        return true
+    elseif lower:match("^compliment%s+.+$") then
+        local targetName = AI_FUNCTIONS.Trim(args:match("^[Cc][Oo][Mm][Pp][Ll][Ii][Mm][Ee][Nn][Tt]%s+(.+)$"))
+        AI_FUNCTIONS.QueueCompliment(targetName)
+        return true
+    elseif lower == "announce" then
+        AI_FUNCTIONS.SendAI("Use /ai announce [message].")
+        return true
+    elseif lower:match("^announce%s+.+$") then
+        local message = AI_FUNCTIONS.Trim(args:match("^[Aa][Nn][Nn][Oo][Uu][Nn][Cc][Ee]%s+(.+)$"))
+        AI_FUNCTIONS.SendAnnouncement(message)
+        return true
+    elseif lower == "heal" then
+        AI_FUNCTIONS.SendAI("Healing is controlled by the game server. Use the game's healing item or a server-provided heal command.")
+        return true
+    elseif lower == "noclip" then
+        AI_FUNCTIONS.SetNoclip(not extraMovementState.noclipActive)
+        return true
+    elseif lower == "noclip on" then
+        AI_FUNCTIONS.SetNoclip(true)
+        return true
+    elseif lower == "noclip off" then
+        AI_FUNCTIONS.SetNoclip(false)
+        return true
+    elseif lower == "orbitparts" or lower == "orbitparts on" then
+        AI_FUNCTIONS.StartOrbitParts()
+        return true
+    elseif lower == "orbitparts off" or lower == "orbitparts stop" then
+        AI_FUNCTIONS.StopOrbitParts(false)
+        return true
+    elseif lower == "info" or lower == "commands" then
+        AI_FUNCTIONS.SendCommandInfo()
+        return true
+    elseif lower == "fling" or lower:match("^fling%s+") then
+        AI_FUNCTIONS.SendAI("I can't add a command that forcibly flings another player. I can help with a harmless orbit or a server-authorized admin feature in a game you own.")
+        return true
+    elseif lower:match("^speed%s+.+$") then
+        local value = args:match("^[Ss][Pp][Ee][Ee][Dd]%s+(.+)$")
+        AI_FUNCTIONS.SetWalkSpeedFromCommand(value)
+        return true
+    elseif lower == "speed" then
+        AI_FUNCTIONS.SendAI("Use /ai speed [number], from 1 to 250.")
+        return true
+    elseif lower:match("^jump%s+.+$") then
+        local value = args:match("^[Jj][Uu][Mm][Pp]%s+(.+)$")
+        AI_FUNCTIONS.SetJumpPowerFromCommand(value)
+        return true
+    elseif lower == "jump" then
+        AI_FUNCTIONS.SendAI("Use /ai jump [number], from 1 to 250.")
+        return true
+    elseif lower == "spin" or lower == "spin on" then
+        AI_FUNCTIONS.StartSpin()
+        return true
+    elseif lower == "spin off" then
+        StopSpin()
+        AI_FUNCTIONS.SendAI("Spin stopped.")
+        return true
+    elseif lower == "orbit off" or lower == "orbit stop" then
+        if movementMode == "orbit" then
+            StopMovement()
+            AI_FUNCTIONS.SendAI("Orbit stopped.")
+        else
+            AI_FUNCTIONS.SendAI("I'm not orbiting anyone right now.")
+        end
+        return true
+    elseif lower == "orbit" then
+        AI_FUNCTIONS.SendAI("Use /ai orbit [speed] [DisplayName or Username]. Example: /ai orbit 40 GettingSniper53")
+        return true
+    elseif lower:match("^orbit%s+.+$") then
+        local orbitArguments = AI_FUNCTIONS.Trim(args:match("^[Oo][Rr][Bb][Ii][Tt]%s+(.+)$"))
+        local firstWord, remainingWords = orbitArguments:match("^(%S+)%s+(.+)$")
+        local parsedSpeed = firstWord and tonumber(firstWord) or nil
+
+        if parsedSpeed then
+            AI_FUNCTIONS.StartOrbit(AI_FUNCTIONS.Trim(remainingWords), parsedSpeed)
+        else
+            AI_FUNCTIONS.StartOrbit(orbitArguments, nil)
+        end
+        return true
+    elseif lower == "backflip" or lower == "backflip on" then
+        AI_FUNCTIONS.StartBackflip()
+        return true
+    elseif lower == "float" or lower == "float on" then
+        AI_FUNCTIONS.StartFloat()
+        return true
+    elseif lower == "float off" or lower == "dance off" or lower == "animation off" then
+        AI_FUNCTIONS.StopCustomAnimation()
+        AI_FUNCTIONS.SendAI("Animation stopped.")
+        return true
+    elseif lower == "dance" or lower == "dance on" or lower == "dance 1" then
+        AI_FUNCTIONS.StartDance(1)
+        return true
+    elseif lower == "dance 2" then
+        AI_FUNCTIONS.StartDance(2)
+        return true
+    elseif lower == "autopilot" or lower == "autopilot on" then
+        AI_FUNCTIONS.StartAutopilot()
+        return true
+    elseif lower == "autopilot off" then
+        StopMovement()
+        AI_FUNCTIONS.SendAI("Autopilot off.")
+        return true
+    elseif lower == "goal explore" or lower == "goal explore on"
+        or lower == "explore" or lower == "explore on" then
+        AI_FUNCTIONS.StartExploring()
+        return true
+    elseif lower == "goal explore off" or lower == "goal stop" or lower == "explore off" then
+        if movementMode == "explore" then
+            StopMovement()
+            AI_FUNCTIONS.SendAI("Exploration stopped.")
+        else
+            AI_FUNCTIONS.SendAI("Exploration is already off.")
+        end
+        return true
+    elseif lower == "stop" then
+        if StopMimic then StopMimic() end
+        AI_FUNCTIONS.SetCrouchState(false, true)
+        StopCar()
+        StopFly()
+        StopMovement()
+        StopSpin()
+        AI_FUNCTIONS.StopCustomAnimation()
+        AI_FUNCTIONS.SendAI("Stopped.")
+        return true
+    elseif lower == "status" then
+        AI_FUNCTIONS.SendAI(
+            "Movement: " .. (movementActive and movementMode or "off")
+            .. ". Spin: " .. (spinActive and "on" or "off")
+            .. ". Fly: " .. (flyActive and "on" or "off")
+            .. ". Car: " .. (carActive and "on" or "off")
+            .. ". ESP: " .. (espActive and "on" or "off")
+            .. ". Follow: " .. (movementActive and movementMode == "follow" and (followTargetPlayer and AI_FUNCTIONS.GetPlayerName(followTargetPlayer) or "on") or "off")
+            .. ". Mimic: " .. (mimicTargetPlayer and AI_FUNCTIONS.GetPlayerName(mimicTargetPlayer) or "off")
+            .. ". Crouch: " .. (crouchActive and "on" or "off")
+            .. ". Chat relay: " .. (copiedChatTarget and AI_FUNCTIONS.GetPlayerName(copiedChatTarget) or "off")
+            .. ". Animation: " .. (activeAnimationName or "off") .. "."
+        )
+        return true
+    end
+
+    local newGoal = args:match("^[Gg][Oo][Aa][Ll]%s+(.+)$")
+    if newGoal then
+        currentGoal = AI_FUNCTIONS.Trim(newGoal)
+        AI_FUNCTIONS.SendAI("Goal saved: " .. currentGoal)
+        return true
+    end
+
+    local rememberTarget = args:match("^[Rr][Ee][Mm][Ee][Mm][Bb][Ee][Rr]%s+(.+)$")
+    if rememberTarget then
+        local rememberedOK, rememberedMessage = AI_FUNCTIONS.AddRememberedIdentifier(rememberTarget)
+        AI_FUNCTIONS.SendAI(rememberedMessage)
+        return true
+    elseif lower == "remember" then
+        local count = 0
+        for key, value in pairs(Whitelist) do
+            if type(key) == "string" and value == true then
+                Remembered[key] = true
+                count = count + 1
+            end
+        end
+        local diskSaved = AI_FUNCTIONS.SaveRememberedData()
+        if count == 0 then
+            AI_FUNCTIONS.SendAI("The whitelist is empty. Add users with /ai whitelist [Username] first, or use /ai remember [Username] to add and remember someone.")
+        elseif diskSaved then
+            AI_FUNCTIONS.SendAI("Remembered all saved whitelist entries across future sessions. Use /ai unremember [Username] to revoke an individual user.")
+        else
+            AI_FUNCTIONS.SendAI("Remembered all whitelist entries for this executor session. File saving is unavailable, so they may need to be remembered again after restarting the executor.")
+        end
+        return true
+    end
+
+    local unrememberTarget = args:match("^[Uu][Nn][Rr][Ee][Mm][Ee][Mm][Bb][Ee][Rr]%s+(.+)$")
+    if unrememberTarget then
+        local forgotOK, forgotMessage = AI_FUNCTIONS.RemoveRememberedIdentifier(unrememberTarget)
+        AI_FUNCTIONS.SendAI(forgotMessage)
+        return true
+    elseif lower == "unremember" then
+        AI_FUNCTIONS.SendAI("Use /ai unremember [Username or DisplayName]. This removes their saved access.")
+        return true
+    end
+
+    local target = args:match("^[Ww][Hh][Ii][Tt][Ee][Ll][Ii][Ss][Tt]%s+(.+)$")
+    if target then
+        local added, message = AI_FUNCTIONS.AddWhitelistIdentifier(target)
+        AI_FUNCTIONS.SendAI(message)
+        return true
+    elseif lower == "whitelist" then
+        AI_FUNCTIONS.SendAI("Use /ai whitelist [Username or DisplayName].")
+        return true
+    end
+
+    local removeTarget = args:match("^[Uu][Nn][Ww][Hh][Ii][Tt][Ee][Ll][Ii][Ss][Tt]%s+(.+)$")
+    if removeTarget then
+        local removed, message = AI_FUNCTIONS.RemoveWhitelistIdentifier(removeTarget)
+        AI_FUNCTIONS.SendAI(message)
+        return true
+    elseif lower == "unwhitelist" then
+        AI_FUNCTIONS.SendAI("Use /ai unwhitelist [Username or DisplayName].")
+        return true
+    end
+
+    return false
+end
+
+AI_FUNCTIONS.IsRestrictedCommand = function(args)
+    local lower = AI_FUNCTIONS.SafeLower(args)
+
+    return lower == "rejoin" or lower == "serverhop"
+        or lower == "car" or lower == "car on" or lower == "car off" or lower == "car stop"
+        or lower == "remember" or lower:match("^remember%s+") ~= nil
+        or lower == "unremember" or lower:match("^unremember%s+") ~= nil
+        or lower == "esp" or lower == "esp on" or lower == "esp off" or lower == "esp stop"
+        or lower == "explode" or lower == "reset"
+        or lower == "fly" or lower == "fly on" or lower == "fly off" or lower == "fly stop"
+        or lower == "roast" or lower == "sing" or lower:match("^sing%s+") ~= nil
+        or lower == "copychat" or lower:match("^copychat%s+") ~= nil
+        or lower == "goto" or lower:match("^goto%s+") ~= nil
+        or lower == "come" or lower:match("^come%s+") ~= nil
+        or lower == "circle" or lower:match("^circle%s+") ~= nil
+        or lower == "spin" or lower == "spin on" or lower == "spin off"
+        or lower == "dance" or lower == "dance on" or lower == "dance off"
+        or lower == "dance 1" or lower == "dance 2"
+        or lower == "backflip" or lower == "backflip on"
+        or lower == "float" or lower == "float on" or lower == "float off"
+        or lower == "orbit" or lower == "orbit off" or lower == "orbit stop"
+        or lower:match("^orbit%s+") ~= nil
+        or lower == "animation off" or lower == "stop" or lower == "status"
+        or lower == "autopilot" or lower == "autopilot on" or lower == "autopilot off"
+        or lower == "explore" or lower == "explore on" or lower == "explore off"
+        or lower:match("^goal%s") ~= nil
+        or lower == "speed" or lower:match("^speed%s+") ~= nil
+        or lower == "jump" or lower:match("^jump%s+") ~= nil
+        or lower == "sit" or lower == "stand"
+        or lower == "crouch" or lower == "crouch on" or lower == "crouch off"
+        or lower == "wave" or lower == "point" or lower == "players"
+        or lower == "inspect" or lower:match("^inspect%s+") ~= nil
+        or lower == "follow" or lower:match("^follow%s+") ~= nil
+        or lower == "mimic" or lower:match("^mimic%s+") ~= nil
+        or lower == "describe" or lower == "objective" or lower == "tool" or lower == "joke"
+        or lower == "compliment" or lower:match("^compliment%s+") ~= nil
+        or lower == "announce" or lower:match("^announce%s+") ~= nil
+        or lower == "heal" or lower == "noclip" or lower == "noclip on" or lower == "noclip off"
+        or lower == "orbitparts" or lower == "orbitparts on" or lower == "orbitparts off" or lower == "orbitparts stop"
+        or lower == "fling" or lower:match("^fling%s+") ~= nil
+        or lower == "whitelist" or lower:match("^whitelist%s") ~= nil
+        or lower == "unwhitelist" or lower:match("^unwhitelist%s") ~= nil
+end
+
+-- When enabled by the owner, whitelisted players may issue only these avatar
+-- control commands. All movement/animation functions in this script operate on
+-- LocalPlayer (the owner running this script), never on the sender's character.
+AI_FUNCTIONS.IsWhitelistControlCommand = function(args)
+    local lower = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(args))
+
+    return lower == "car" or lower == "car on" or lower == "car off" or lower == "car stop"
+        or lower == "explode" or lower == "reset"
+        or lower == "fly" or lower == "fly on" or lower == "fly off" or lower == "fly stop"
+        or lower == "goto" or lower:match("^goto%s+.+$") ~= nil
+        or lower == "come" or lower:match("^come%s+.+$") ~= nil
+        or lower == "circle" or lower:match("^circle%s+.+$") ~= nil
+        or lower == "spin" or lower == "spin on" or lower == "spin off"
+        or lower == "dance" or lower == "dance on" or lower == "dance off"
+        or lower == "dance 1" or lower == "dance 2"
+        or lower == "backflip" or lower == "backflip on"
+        or lower == "float" or lower == "float on" or lower == "float off"
+        or lower == "orbit" or lower == "orbit off" or lower == "orbit stop"
+        or lower:match("^orbit%s+.+$") ~= nil
+        or lower == "animation off" or lower == "stop"
+        or lower == "autopilot" or lower == "autopilot on" or lower == "autopilot off"
+        or lower == "explore" or lower == "explore on" or lower == "explore off"
+        or lower == "goal explore" or lower == "goal explore on" or lower == "goal explore off" or lower == "goal stop"
+        or lower == "speed" or lower:match("^speed%s+[%d%.]+$") ~= nil
+        or lower == "jump" or lower:match("^jump%s+[%d%.]+$") ~= nil
+        or lower == "sit" or lower == "stand"
+        or lower == "crouch" or lower == "crouch on" or lower == "crouch off"
+        or lower == "wave" or lower == "point"
+        or lower == "follow" or lower:match("^follow%s+.+$") ~= nil
+        or lower == "mimic" or lower == "mimic off" or lower == "mimic stop"
+        or lower:match("^mimic%s+.+$") ~= nil
+        or lower == "noclip" or lower == "noclip on" or lower == "noclip off"
+        or lower == "orbitparts" or lower == "orbitparts on" or lower == "orbitparts off" or lower == "orbitparts stop"
+end
+
+--========================================
+-- CHAT PROCESSING
+--========================================
+
+AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
+    if not speaker or type(rawText) ~= "string" then
+        return
+    end
+
+    local fullText = AI_FUNCTIONS.Trim(rawText)
+    if fullText == "" then
+        return
+    end
+
+    -- Match the active marker followed by the literal "ai" command name.
+    -- Examples: /ai hello (default), !ai hello (after /ai prefix !).
+    local commandBase = AI_COMMAND_PREFIX .. "ai"
+    if AI_FUNCTIONS.SafeLower(fullText:sub(1, #commandBase)) ~= AI_FUNCTIONS.SafeLower(commandBase) then
+        return
+    end
+    local nextChar = fullText:sub(#commandBase + 1, #commandBase + 1)
+    if fullText ~= commandBase and nextChar ~= " " then
+        return
+    end
+
+    local args = AI_FUNCTIONS.Trim(fullText:sub(#commandBase + 1))
+    local isOwner = speaker.UserId == LocalPlayer.UserId
+    local isWhitelisted = AI_FUNCTIONS.IsWhitelisted(speaker)
+    local isNaughty = AI_FUNCTIONS.IsNaughtylisted(speaker)
+    local userId = speaker.UserId
+    local now = os.clock()
+
+    -- TextChatService and legacy Chatted can both report one message. Duplicate
+    -- filtering is deliberately short and happens BEFORE any cooldown decision.
+    local key = tostring(userId) .. "|" .. AI_FUNCTIONS.SafeLower(fullText)
+    local previousSeen = recentlyHandled[key]
+    if previousSeen and (now - previousSeen) < 0.25 then
+        return
+    end
+    recentlyHandled[key] = now
+    for oldKey, oldTime in pairs(recentlyHandled) do
+        if now - oldTime > 12 then
+            recentlyHandled[oldKey] = nil
+        end
+    end
+
+    -- Non-whitelisted, non-naughtylisted users get one denial per 10 seconds.
+    -- The timestamp is per UserId, so one person's attempts never affect another.
+    if not isOwner and not isWhitelisted and not isNaughty then
+        if not cooldownEnabled then
+            AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
+        else
+            local lastDenied = deniedCooldowns[userId]
+            local elapsed = lastDenied and (now - lastDenied) or math.huge
+            if elapsed >= 10 then
+                deniedCooldowns[userId] = now
+                AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
+            end
+        end
+        return
+    end
+
+    if args == "" then
+        if isOwner then
+            AI_FUNCTIONS.SendCommandInfo()
+        end
+        return
+    end
+
+    -- Every accepted non-owner (whitelisted or naughtylisted) has an independent
+    -- 5-second /ai cooldown. The owner bypasses it. Rejected attempts do not
+    -- restart the timer, so it expires exactly five seconds after acceptance.
+    if not isOwner and cooldownEnabled then
+        local lastUsed = commandCooldowns[userId]
+        local elapsed = lastUsed and (now - lastUsed) or math.huge
+        if elapsed < 5 then
+            local remaining = math.max(1, math.ceil(5 - elapsed))
+            AI_FUNCTIONS.SendAI("Please wait " .. tostring(remaining)
+                .. " seconds before using " .. AI_COMMAND_PREFIX .. "ai again.")
+            return
+        end
+        commandCooldowns[userId] = now
+    end
+
+    if isOwner then
+        if AI_FUNCTIONS.HandleOwnerCommand(args) then
+            return
+        end
+    else
+        local lowerArgs = AI_FUNCTIONS.SafeLower(args)
+        if lowerArgs == "info" or lowerArgs == "commands" then
+            AI_FUNCTIONS.SendCommandInfo()
+            return
+        end
+
+        if isWhitelisted and whitelistControlEnabled and AI_FUNCTIONS.IsWhitelistControlCommand(args) then
+            AI_FUNCTIONS.HandleOwnerCommand(args)
+            return
+        end
+
+        if AI_FUNCTIONS.IsRestrictedCommand(args) then
+            if AI_FUNCTIONS.IsWhitelisted(speaker) and not whitelistControlEnabled then
+                AI_FUNCTIONS.SendAI("Whitelist control is OFF. The owner must enable it with " .. AI_COMMAND_PREFIX .. "ai whitelist Control On.")
+            else
+                AI_FUNCTIONS.SendAI("Only the owner can use that command.")
+            end
+            return
+        end
+    end
+
+    AI_FUNCTIONS.QueueQuestion(args, speaker)
+end
+
+-- Modern chat: catch the local player's message immediately when they send it.
+local sendingListenerOK, sendingListenerError = pcall(function()
+    TextChatService.SendingMessage:Connect(function(message)
+        if message and type(message.Text) == "string" then
+            local source = message.TextSource
+            if not source or source.UserId == LocalPlayer.UserId then
+                AI_FUNCTIONS.ProcessChat(LocalPlayer, message.Text)
+            end
+        end
+    end)
+end)
+if sendingListenerOK then
+    print("[AI] Local chat listener connected.")
+else
+    warn("[AI] Local chat listener unavailable: " .. tostring(sendingListenerError))
+end
+
+-- Modern chat: receive messages from other players and the server echo.
+local receivedListenerOK, receivedListenerError = pcall(function()
+    TextChatService.MessageReceived:Connect(function(message)
+        if not message or not message.TextSource then
+            return
+        end
+
+        local speaker = Players:GetPlayerByUserId(message.TextSource.UserId)
+        if speaker and speaker.UserId ~= LocalPlayer.UserId then
+            AI_FUNCTIONS.HandleCopiedChatMessage(speaker, message.Text)
+            AI_FUNCTIONS.ProcessChat(speaker, message.Text)
+        end
+    end)
+end)
+if receivedListenerOK then
+    print("[AI] Incoming public chat listener connected.")
+else
+    warn("[AI] Incoming public chat listener unavailable: " .. tostring(receivedListenerError))
+end
+
+-- Legacy chat / executor compatibility fallback. Duplicate events are filtered above.
+AI_FUNCTIONS.HookPlayerChat = function(player)
+    local modernChatActive = TextChatService.ChatVersion == Enum.ChatVersion.TextChatService
+    if not player or (receivedListenerOK and modernChatActive) then
+        return
+    end
+    -- In modern chat, SendingMessage handles the local player's own messages.
+    -- In legacy chat, Chatted is used as the fallback even if signal connections exist.
+    if player.UserId == LocalPlayer.UserId and sendingListenerOK and modernChatActive then
+        return
+    end
+    local connected, connectError = pcall(function()
+        player.Chatted:Connect(function(message)
+            AI_FUNCTIONS.HandleCopiedChatMessage(player, message)
+            AI_FUNCTIONS.ProcessChat(player, message)
+        end)
+    end)
+    if not connected then
+        warn("[AI] Legacy chat listener failed for " .. tostring(player.Name) .. ": " .. tostring(connectError))
+    end
+end
+
+for _, player in ipairs(Players:GetPlayers()) do
+    AI_FUNCTIONS.HookPlayerChat(player)
+end
+
+Players.PlayerAdded:Connect(AI_FUNCTIONS.HookPlayerChat)
+
+Players.PlayerRemoving:Connect(function(player)
+    commandCooldowns[player.UserId] = nil
+    deniedCooldowns[player.UserId] = nil
+    local keyPrefix = tostring(player.UserId) .. "|"
+    for key in pairs(recentlyHandled) do
+        if key:sub(1, #keyPrefix) == keyPrefix then
+            recentlyHandled[key] = nil
+        end
+    end
+    if copiedChatTarget == player then
+        copiedChatTarget = nil
+        copiedChatSeen = {}
+        AI_FUNCTIONS.ClearCopiedChatQueue()
+        local channel = AI_FUNCTIONS.GetChatChannel()
+        if channel then
+            pcall(function()
+                channel:DisplaySystemMessage("[AI]: Chat relay stopped because that player left.")
+            end)
+        end
+    end
+end)
+
+--========================================
+-- RESPAWN SUPPORT
+--========================================
+
+LocalPlayer.CharacterAdded:Connect(function(character)
+    StopCar()
+    StopFly()
+    AI_FUNCTIONS.StopCustomAnimation()
+    if extraMovementState.orbitPartsActive then
+        AI_FUNCTIONS.StopOrbitParts(true)
+    end
+    task.wait(0.7)
+    if extraMovementState.noclipActive then
+        for _, item in ipairs(character:GetDescendants()) do
+            if item:IsA("BasePart") then
+                if extraMovementState.noclipSavedCollision[item] == nil then
+                    extraMovementState.noclipSavedCollision[item] = item.CanCollide
+                end
+                item.CanCollide = false
+            end
+        end
+    end
+    AI_FUNCTIONS.BindHitDetection(character)
+
+    if movementActive or spinActive then
+        AI_FUNCTIONS.TakeCameraControl()
+        AI_FUNCTIONS.BindMovementController()
+        local _, humanoid = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if humanoid then
+            humanoid.AutoRotate = not (spinActive or movementMode == "orbit")
+        end
+    end
+end)
+
+if LocalPlayer.Character then
+    task.spawn(function()
+        AI_FUNCTIONS.BindHitDetection(LocalPlayer.Character)
+    end)
+end
+
+--========================================
+-- STARTUP
+--========================================
+
+print("--------------------------------")
+print("[AI] Loaded successfully")
+print("[AI] Local player: " .. LocalPlayer.Name)
+if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+    warn("[AI] Groq API key is not configured. Re-execute the script and enter your key in the startup menu.")
+end
+print("[AI] Owner: " .. OWNER_USERNAME)
+print("[AI] Model: " .. MODEL)
+print("[AI] HTTP available: " .. tostring(type(httpRequest) == "function"))
+print("[AI] Chat channel: " .. tostring(AI_FUNCTIONS.GetChatChannel() ~= nil))
+print("[AI] R15 Backflip candidates: " .. table.concat(BACKFLIP_ANIMATION_IDS, ", "))
+print("[AI] R15 Float ID: " .. FLOAT_ANIMATION_ID)
+print("[AI] R15 Dance 1 ID: " .. DANCE_ANIMATION_IDS[1])
+print("[AI] R15 Dance 2 ID: " .. DANCE_ANIMATION_IDS[2])
+print("[AI] Orbit radius: " .. tostring(ORBIT_RADIUS) .. " studs; default speed: " .. tostring(ORBIT_DEFAULT_SPEED) .. " deg/sec")
+print("[AI] Flight speed: " .. tostring(FLY_SPEED) .. " studs/sec")
+print("[AI] Car animation: " .. CAR_ANIMATION_ID .. " (frozen at frame 0 until a control is pressed)")
+print("[AI] Car controls: GAS forward, BRAKE reverse, move stick to steer/drift; /ai car on/off")
+print("[AI] ESP: local player highlights and labels; toggle with /ai esp")
+print("[AI] Teleport commands: /ai rejoin and /ai serverhop")
+print("[AI] Prefix: /ai prefix ! changes the marker; then use !ai hello. Reset with !ai prefix reset.")
+print("[AI] Universal commands: /ai follow, mimic, players, inspect, describe, objective, tool, come, sit, stand, crouch, wave, point, joke, compliment, announce")
+print("[AI] Whitelist: /ai whitelist [Username or DisplayName] | /ai unwhitelist [Username or DisplayName]")
+print("[AI] Whitelist control: " .. AI_COMMAND_PREFIX .. "ai whitelist Control On/Off (OFF by default; controls owner character only)")
+print("[AI] Remembered users: /ai remember (all whitelisted) or /ai remember [Username] | /ai unremember [Username]")
+if AI_FUNCTIONS.Trim(AUTOLOAD_URL) == "" then
+    warn("[AI] Set AUTOLOAD_URL to a raw hosted script URL to enable auto-load after teleport.")
+end
+print("[AI] Awareness: on-demand surroundings, nearby players/objects, equipped and visible backpack tools, health, and position")
+print("[AI] Added movement commands: /ai noclip on/off; /ai orbitparts on/off (local visual copies only)")
+print("[AI] Commands and movement initialized")
+print("[AI] Whitelist control state: " .. (whitelistControlEnabled and "ON" or "OFF"))
+print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (5s accepted / 10s denied)" or "OFF"))
+print("--------------------------------")
+
+AI_FUNCTIONS.SendAI("Online!")
