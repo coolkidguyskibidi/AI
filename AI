@@ -33,7 +33,7 @@ local MODEL = "openai/gpt-oss-20b"
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
 -- Leave blank to disable queued autoload (rejoin/serverhop will still work).
-local AUTOLOAD_URL = "https://raw.githubusercontent.com/coolkidguyskibidi/AI/refs/heads/main/AI"
+local AUTOLOAD_URL = ""
 pcall(function()
     if type(isfile) == "function" and type(readfile) == "function" and isfile(AUTOLOAD_URL_FILE) then
         local savedUrl = tostring(readfile(AUTOLOAD_URL_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -309,9 +309,16 @@ local function ShowGroqSetupMenu()
     return true
 end
 
-local menuOK, menuError = pcall(ShowGroqSetupMenu)
-if not menuOK then
-    warn("[AI] Groq setup menu failed: " .. tostring(menuError))
+local hasConfiguredGroqKey = type(API_KEY) == "string"
+    and API_KEY ~= ""
+    and API_KEY ~= "YOUR_NEW_GROQ_API_KEY_HERE"
+if not hasConfiguredGroqKey then
+    local menuOK, menuError = pcall(ShowGroqSetupMenu)
+    if not menuOK then
+        warn("[AI] Groq setup menu failed: " .. tostring(menuError))
+    end
+else
+    print("[AI] Saved Groq key loaded. Use the left-corner Groq Menu button for questions and commands.")
 end
 
 math.randomseed(math.floor(os.clock() * 1000000) % 2147483647)
@@ -470,8 +477,8 @@ local Whitelist = {}
 local Remembered = {}
 local whitelistControlEnabled = false -- Owner-only toggle; applies to the owner's character only.
 local cooldownEnabled = true
-local commandCooldowns = {} -- keyed by UserId; accepted users get 5 seconds.
-local deniedCooldowns = {} -- unwhitelisted users get one denial every 10 seconds.
+local commandCooldowns = {} -- keyed by UserId; whitelisted users 10s, naughtylisted exceptions 20s.
+local deniedCooldowns = {} -- unwhitelisted users get one denial every 20 seconds.
 local Naughtylist = {} -- current-session naughty list, keyed by UserId/name.
 
 AI_FUNCTIONS.GetSharedEnvironment = function()
@@ -1012,7 +1019,7 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
     local body = {
         model = MODEL,
         messages = messages,
-        max_completion_tokens = maxTokens or 180,
+        max_completion_tokens = maxTokens or 600,
         reasoning_effort = "low",
         stream = false
     }
@@ -1293,10 +1300,11 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
             role = "system",
             content = ([[You are [AI], a friendly Roblox game assistant.
 Answer the player's actual question naturally and directly.
-DEFAULT TO VERY SHORT, NATURAL CHAT REPLIES: usually one concise sentence of about 10-20 words.
-Use at most two short sentences. Do not give lists, long explanations, or paragraphs in normal chat.
-Only add detail when the player explicitly asks for it, and keep even detailed replies focused.
-Do not randomly mention commands, movement, autopilot, exploration, spin, dance, backflip, float, or orbit.
+Answer the player's question accurately, clearly, and helpfully. Match the depth of the answer to the question: give a direct answer for simple questions, and use a well-organized explanation with examples or steps for complex questions.
+Do not impose an arbitrary one-sentence or two-sentence limit. Give the complete explanation needed to answer the question, but avoid padding, repetition, and unrelated details.
+When a question asks how something works, explain the important steps in order. When comparing options, state the meaningful differences. When the question is ambiguous, briefly clarify the assumption you are using.
+Do not invent facts, game features, player inventory, or surroundings. Distinguish what is directly visible in the supplied live game context from assumptions, and say when information is unavailable.
+Do not randomly mention commands, movement, autopilot, exploration, spin, dance, backflip, float, or orbit unless relevant to the question.
 Do not volunteer coordinates, health, player statistics, or a list of nearby objects. Only discuss those details when the player explicitly asks.
 Use live game context only when it directly answers the player's question. Never dump the context, describe unrelated objects, or guess details that are not provided.
 Only discuss game controls when the player asks about them.
@@ -1316,34 +1324,32 @@ If this player is on the naughty list, respond in a playful, harmlessly unhelpfu
     }
 
     local answerParts = {}
-    local maxContinuations = 3
+    local maxContinuations = 8
+    local finishReason = "length"
+    local attempt = 0
 
-    for attempt = 1, maxContinuations + 1 do
-        local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, 220)
+    -- Keep requesting continuation while Groq says the response hit its token
+    -- limit. A high safety cap prevents an accidental infinite API loop.
+    while attempt < maxContinuations do
+        attempt = attempt + 1
+        local part
+        part, finishReason = AI_FUNCTIONS.GroqRequest(messages, 600)
         AI_FUNCTIONS.Append(answerParts, part)
         AI_FUNCTIONS.Append(messages, { role = "assistant", content = part })
 
-        if finishReason ~= "length" or attempt > maxContinuations then
+        if finishReason ~= "length" then
             break
         end
 
         AI_FUNCTIONS.Append(messages, {
             role = "user",
-            content = "Continue exactly where your previous answer stopped. Do not repeat any earlier text. Finish the answer."
+            content = "Continue exactly from the last unfinished point. Do not repeat previous text, summarize what you already said, or restart. Complete the remaining answer naturally."
         })
     end
 
     local finalAnswer = AI_FUNCTIONS.Trim(table.concat(answerParts, " "))
-    -- Keep ordinary Roblox chat compact. Detailed requests may use up to two
-    -- chat lines, but the assistant will not flood the player's chat window.
-    local maxReplyCharacters = 250
-    if #finalAnswer > maxReplyCharacters then
-        local shortened = finalAnswer:sub(1, maxReplyCharacters - 1)
-        local lastSpace = shortened:match(".*()%s")
-        if lastSpace and lastSpace > 150 then
-            shortened = shortened:sub(1, lastSpace - 1)
-        end
-        finalAnswer = AI_FUNCTIONS.Trim(shortened) .. "…"
+    if finishReason == "length" and attempt >= maxContinuations then
+        finalAnswer = finalAnswer .. " (The answer may continue; the maximum continuation limit was reached.)"
     end
     return finalAnswer
 end
@@ -1365,18 +1371,30 @@ AI_FUNCTIONS.StartQuestionWorker = function()
             local success, result = pcall(AI_FUNCTIONS.AskAI, item.question, item.speaker, item.naughty)
 
             if success then
-                AI_FUNCTIONS.SendAI(result)
+                if item.sendToChat ~= false then
+                    AI_FUNCTIONS.SendAI(result)
+                end
+                if type(item.onComplete) == "function" then
+                    pcall(item.onComplete, result, nil)
+                end
             else
                 local problem = tostring(result)
                 warn("[AI] Groq request failed: " .. problem)
+                local friendlyError
                 if problem:find("API key", 1, true) then
-                    AI_FUNCTIONS.SendAI("My Groq key is not configured.")
+                    friendlyError = "My Groq key is not configured. Open the Groq Menu and check your key."
                 elseif problem:find("HTTP", 1, true) then
-                    AI_FUNCTIONS.SendAI("Groq request failed. Check the API key, quota, or model response.")
+                    friendlyError = "Groq request failed. Check the API key, quota, or model response."
                 elseif problem:find("HTTP request function", 1, true) then
-                    AI_FUNCTIONS.SendAI("This executor does not support the HTTP request needed for Groq.")
+                    friendlyError = "This executor does not support the HTTP request needed for Groq."
                 else
-                    AI_FUNCTIONS.SendAI("My reply failed. Check the executor console for the error.")
+                    friendlyError = "My reply failed. Check the executor console for the error."
+                end
+                if item.sendToChat ~= false then
+                    AI_FUNCTIONS.SendAI(friendlyError)
+                end
+                if type(item.onComplete) == "function" then
+                    pcall(item.onComplete, nil, friendlyError)
                 end
             end
 
@@ -1398,19 +1416,24 @@ AI_FUNCTIONS.IsNaughtylisted = function(player)
         or Naughtylist["name:" .. AI_FUNCTIONS.SafeLower(player.DisplayName)] == true
 end
 
-AI_FUNCTIONS.QueueQuestion = function(question, speaker)
+AI_FUNCTIONS.QueueQuestion = function(question, speaker, onComplete, sendToChat)
     if #requestQueue >= MAX_QUEUE then
-        AI_FUNCTIONS.SendAI("My question queue is full. Try again in a moment.")
-        return
+        local message = "My question queue is full. Try again in a moment."
+        if sendToChat ~= false then AI_FUNCTIONS.SendAI(message) end
+        if type(onComplete) == "function" then pcall(onComplete, nil, message) end
+        return false
     end
 
     AI_FUNCTIONS.Append(requestQueue, {
         question = question,
         speaker = speaker,
-        naughty = AI_FUNCTIONS.IsNaughtylisted(speaker)
+        naughty = AI_FUNCTIONS.IsNaughtylisted(speaker),
+        onComplete = onComplete,
+        sendToChat = sendToChat
     })
 
     AI_FUNCTIONS.StartQuestionWorker()
+    return true
 end
 
 --========================================
@@ -3587,7 +3610,8 @@ end
 AI_FUNCTIONS.SendCommandInfo = function()
     AI_FUNCTIONS.SendAI("Prefix: /ai prefix ! changes /ai to !ai; use !ai prefix reset to restore. New: /ai follow [player], /ai mimic [player] or /ai mimic off, /ai players, /ai inspect [player], /ai describe, /ai objective, /ai tool, /ai come [player].")
     AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message].")
-    AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
+    AI_FUNCTIONS.SendAI("Owner + whitelisted: regular AI, info/status, players/inspect, describe/objective/tool, joke/roast/sing, ESP, copychat, rejoin/serverhop, and movement commands. Character-control commands require the owner to turn Whitelist Control ON.")
+    AI_FUNCTIONS.SendAI("Owner-only administration: prefix, whitelist/unwhitelist, remember/unremember, naughtylist/unnaughtylist, whitelist Control On/Off, and enable/disable cooldown.")
 end
 
 AI_FUNCTIONS.ResetOwnCharacter = function()
@@ -3855,7 +3879,7 @@ AI_FUNCTIONS.HandleOwnerCommand = function(args)
         return true
     elseif lower == "enable cooldown" then
         cooldownEnabled = true
-        AI_FUNCTIONS.SendAI("AI command cooldowns enabled: 5 seconds for whitelisted users and 10 seconds between denial messages for others.")
+        AI_FUNCTIONS.SendAI("AI command cooldowns enabled: 10 seconds for whitelisted users and 20 seconds for non-whitelisted users.")
         return true
     elseif lower == "naughtylist" then
         AI_FUNCTIONS.SendAI("Use " .. AI_COMMAND_PREFIX .. "ai naughtylist [Username] to add someone, or " .. AI_COMMAND_PREFIX .. "ai unnaughtylist [Username] to remove them.")
@@ -4299,6 +4323,32 @@ end
 -- When enabled by the owner, whitelisted players may issue only these avatar
 -- control commands. All movement/animation functions in this script operate on
 -- LocalPlayer (the owner running this script), never on the sender's character.
+-- Account-wide administration stays owner-only. Ordinary AI and utility
+-- commands are available to both the owner and whitelisted players.
+AI_FUNCTIONS.IsOwnerOnlyCommand = function(args)
+    local lower = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(args))
+
+    return lower == "whitelist control"
+        or lower == "whitelist control on"
+        or lower == "whitelist control off"
+        or lower == "disable cooldown"
+        or lower == "enable cooldown"
+        or lower == "naughtylist"
+        or lower:match("^naughtylist%s+.+$") ~= nil
+        or lower == "unnaughtylist"
+        or lower:match("^unnaughtylist%s+.+$") ~= nil
+        or lower == "prefix"
+        or lower:match("^prefix%s+.+$") ~= nil
+        or lower == "remember"
+        or lower:match("^remember%s+.+$") ~= nil
+        or lower == "unremember"
+        or lower:match("^unremember%s+.+$") ~= nil
+        or lower == "whitelist"
+        or lower:match("^whitelist%s+.+$") ~= nil
+        or lower == "unwhitelist"
+        or lower:match("^unwhitelist%s+.+$") ~= nil
+end
+
 AI_FUNCTIONS.IsWhitelistControlCommand = function(args)
     local lower = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(args))
 
@@ -4362,12 +4412,12 @@ AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
     local isNaughty = AI_FUNCTIONS.IsNaughtylisted(speaker)
 
     -- Naughty-listed players may still chat with the AI, but cannot control the owner's avatar unless whitelisted too.
-    -- Other unapproved users get a clear denial, but only once every 10 seconds.
+    -- Other unapproved users get a clear denial, but only once every 20 seconds.
     if not isOwner and not isWhitelisted and not isNaughty then
         if cooldownEnabled then
             local nowDenied = os.clock()
             local lastDenied = deniedCooldowns[speaker.UserId]
-            if not lastDenied or nowDenied - lastDenied >= 10 then
+            if not lastDenied or nowDenied - lastDenied >= 20 then
                 deniedCooldowns[speaker.UserId] = nowDenied
                 AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
             end
@@ -4378,7 +4428,7 @@ AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
     end
 
     if args == "" then
-        if isOwner then AI_FUNCTIONS.SendCommandInfo() end
+        if isOwner or isWhitelisted then AI_FUNCTIONS.SendCommandInfo() end
         return
     end
 
@@ -4398,13 +4448,16 @@ AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
         end
     end
 
-    -- Each whitelisted non-owner gets a 5-second command cooldown.
-    -- Owner can always administer the script and bypasses this cooldown.
+    -- Each approved non-owner has an independent cooldown. Whitelisted users
+    -- receive 10 seconds; naughtylisted users can still chat with AI but use
+    -- the 20-second non-whitelisted interval. The owner bypasses cooldowns.
     if not isOwner and cooldownEnabled then
         local nowCooldown = os.clock()
+        local cooldownSeconds = isWhitelisted and 10 or 20
         local lastUsed = commandCooldowns[speaker.UserId]
-        if lastUsed and nowCooldown - lastUsed < 5 then
-            AI_FUNCTIONS.SendAI("Please wait " .. tostring(math.ceil(5 - (nowCooldown - lastUsed))) .. " seconds before using " .. AI_COMMAND_PREFIX .. "ai again.")
+        if lastUsed and nowCooldown - lastUsed < cooldownSeconds then
+            local remaining = math.max(1, math.ceil(cooldownSeconds - (nowCooldown - lastUsed)))
+            AI_FUNCTIONS.SendAI("Please wait " .. tostring(remaining) .. " seconds before using " .. AI_COMMAND_PREFIX .. "ai again.")
             return
         end
         commandCooldowns[speaker.UserId] = nowCooldown
@@ -4421,17 +4474,27 @@ AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
             return
         end
 
-        if isWhitelisted and whitelistControlEnabled and AI_FUNCTIONS.IsWhitelistControlCommand(args) then
-            AI_FUNCTIONS.HandleOwnerCommand(args)
+        -- Privileged account/configuration changes must never be forwarded from
+        -- a whitelisted player into HandleOwnerCommand.
+        if AI_FUNCTIONS.IsOwnerOnlyCommand(args) then
+            AI_FUNCTIONS.SendAI("That is an owner-only administration command. You can still use the regular whitelisted commands.")
             return
         end
 
-        if AI_FUNCTIONS.IsRestrictedCommand(args) then
-            if AI_FUNCTIONS.IsWhitelisted(speaker) and not whitelistControlEnabled then
-                AI_FUNCTIONS.SendAI("Whitelist control is OFF. The owner must enable it with " .. AI_COMMAND_PREFIX .. "ai whitelist Control On.")
-            else
-                AI_FUNCTIONS.SendAI("Only the owner can use that command.")
+        if isWhitelisted and AI_FUNCTIONS.IsRestrictedCommand(args) then
+            if AI_FUNCTIONS.IsWhitelistControlCommand(args) and not whitelistControlEnabled then
+                AI_FUNCTIONS.SendAI("Whitelist control is OFF. The owner must enable it with " .. AI_COMMAND_PREFIX .. "ai whitelist Control On before you can control the owner's character.")
+                return
             end
+
+            -- Shared command handler: whitelisted players can use normal AI,
+            -- utility, and movement commands. Movement still targets only the
+            -- owner's local character when whitelist control is enabled.
+            if AI_FUNCTIONS.HandleOwnerCommand(args) then
+                return
+            end
+        elseif isNaughty and not isWhitelisted and AI_FUNCTIONS.IsRestrictedCommand(args) then
+            AI_FUNCTIONS.SendAI("That command is for the owner and whitelisted users. You can still chat with me.")
             return
         end
     end
@@ -4539,6 +4602,327 @@ if LocalPlayer.Character then
     end)
 end
 
+
+
+--========================================
+-- GROQ ASSISTANT MENU (REOPENABLE)
+--========================================
+
+AI_FUNCTIONS.CreateGroqAssistantMenu = function()
+    local guiParent = nil
+    pcall(function()
+        if type(gethui) == "function" then guiParent = gethui() end
+    end)
+    if not guiParent then
+        pcall(function() guiParent = LocalPlayer:WaitForChild("PlayerGui", 8) end)
+    end
+    if not guiParent then
+        warn("[AI] Groq Menu could not find a GUI parent.")
+        return false
+    end
+
+    pcall(function()
+        local oldGui = guiParent:FindFirstChild("RobloxAIGroqAssistantMenu")
+        if oldGui then oldGui:Destroy() end
+    end)
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "RobloxAIGroqAssistantMenu"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 10001
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = guiParent
+
+    local toggle = Instance.new("TextButton")
+    toggle.Name = "GroqMenuButton"
+    toggle.AnchorPoint = Vector2.new(0, 0)
+    toggle.Position = UDim2.new(0, 12, 0, 70)
+    toggle.Size = UDim2.new(0, 48, 0, 48)
+    toggle.BackgroundColor3 = Color3.fromRGB(54, 105, 176)
+    toggle.BorderSizePixel = 0
+    toggle.Font = Enum.Font.GothamBold
+    toggle.Text = "AI"
+    toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggle.TextSize = 16
+    toggle.ZIndex = 20
+    toggle.Parent = gui
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.CornerRadius = UDim.new(1, 0)
+    toggleCorner.Parent = toggle
+    local toggleStroke = Instance.new("UIStroke")
+    toggleStroke.Color = Color3.fromRGB(135, 175, 235)
+    toggleStroke.Thickness = 1.5
+    toggleStroke.Parent = toggle
+
+    local panel = Instance.new("Frame")
+    panel.Name = "GroqPanel"
+    panel.AnchorPoint = Vector2.new(0.5, 0.5)
+    panel.Position = UDim2.new(0.5, 0, 0.52, 0)
+    panel.Size = UDim2.new(0, 340, 0, 430)
+    panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
+    panel.BorderSizePixel = 0
+    panel.Visible = false
+    panel.Parent = gui
+    local panelCorner = Instance.new("UICorner")
+    panelCorner.CornerRadius = UDim.new(0, 12)
+    panelCorner.Parent = panel
+    local panelStroke = Instance.new("UIStroke")
+    panelStroke.Color = Color3.fromRGB(75, 85, 105)
+    panelStroke.Thickness = 1.2
+    panelStroke.Parent = panel
+
+    local header = Instance.new("Frame")
+    header.Name = "DragHeader"
+    header.BackgroundColor3 = Color3.fromRGB(34, 40, 53)
+    header.BorderSizePixel = 0
+    header.Size = UDim2.new(1, 0, 0, 44)
+    header.Parent = panel
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 12)
+    headerCorner.Parent = header
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.new(0, 14, 0, 0)
+    title.Size = UDim2.new(1, -62, 1, 0)
+    title.Font = Enum.Font.GothamBold
+    title.Text = "GROQ AI MENU"
+    title.TextColor3 = Color3.fromRGB(245, 247, 250)
+    title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = header
+
+    local closeButton = Instance.new("TextButton")
+    closeButton.Name = "Close"
+    closeButton.Position = UDim2.new(1, -38, 0, 6)
+    closeButton.Size = UDim2.new(0, 28, 0, 28)
+    closeButton.BackgroundColor3 = Color3.fromRGB(145, 62, 70)
+    closeButton.BorderSizePixel = 0
+    closeButton.Font = Enum.Font.GothamBold
+    closeButton.Text = "X"
+    closeButton.TextColor3 = Color3.new(1, 1, 1)
+    closeButton.TextSize = 12
+    closeButton.Parent = header
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 7)
+    closeCorner.Parent = closeButton
+
+    local function makeLabel(name, text, position, size, color, fontSize)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.BackgroundTransparency = 1
+        label.Position = position
+        label.Size = size
+        label.Font = Enum.Font.Gotham
+        label.Text = text
+        label.TextColor3 = color or Color3.fromRGB(190, 198, 212)
+        label.TextSize = fontSize or 11
+        label.TextWrapped = true
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = panel
+        return label
+    end
+
+    makeLabel("Hint", "Ask Groq privately here, or run an AI command without typing in chat.",
+        UDim2.new(0, 14, 0, 51), UDim2.new(1, -28, 0, 30), Color3.fromRGB(180, 188, 202), 10)
+
+    local inputBox = Instance.new("TextBox")
+    inputBox.Name = "QuestionOrCommand"
+    inputBox.Position = UDim2.new(0, 14, 0, 86)
+    inputBox.Size = UDim2.new(1, -28, 0, 62)
+    inputBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    inputBox.BorderSizePixel = 0
+    inputBox.ClearTextOnFocus = false
+    inputBox.MultiLine = true
+    inputBox.TextWrapped = true
+    inputBox.TextXAlignment = Enum.TextXAlignment.Left
+    inputBox.TextYAlignment = Enum.TextYAlignment.Top
+    inputBox.Font = Enum.Font.Gotham
+    inputBox.PlaceholderText = "Ask a question, or enter a command like fly / dance..."
+    inputBox.Text = ""
+    inputBox.TextColor3 = Color3.fromRGB(245, 247, 250)
+    inputBox.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
+    inputBox.TextSize = 12
+    inputBox.Parent = panel
+    local inputCorner = Instance.new("UICorner")
+    inputCorner.CornerRadius = UDim.new(0, 7)
+    inputCorner.Parent = inputBox
+    local inputPadding = Instance.new("UIPadding")
+    inputPadding.PaddingLeft = UDim.new(0, 9)
+    inputPadding.PaddingRight = UDim.new(0, 9)
+    inputPadding.PaddingTop = UDim.new(0, 7)
+    inputPadding.Parent = inputBox
+
+    local function makeButton(name, text, position, size, background)
+        local button = Instance.new("TextButton")
+        button.Name = name
+        button.Position = position
+        button.Size = size
+        button.BackgroundColor3 = background
+        button.BorderSizePixel = 0
+        button.Font = Enum.Font.GothamBold
+        button.Text = text
+        button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        button.TextSize = 11
+        button.Parent = panel
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 7)
+        corner.Parent = button
+        return button
+    end
+
+    local askButton = makeButton("AskGroq", "ASK GROQ", UDim2.new(0, 14, 0, 156), UDim2.new(0.5, -20, 0, 32), Color3.fromRGB(53, 126, 91))
+    local commandButton = makeButton("RunCommand", "RUN COMMAND", UDim2.new(0.5, 6, 0, 156), UDim2.new(0.5, -20, 0, 32), Color3.fromRGB(69, 91, 130))
+
+    makeLabel("QuickLabel", "QUICK ACTIONS", UDim2.new(0, 14, 0, 197), UDim2.new(1, -28, 0, 17), Color3.fromRGB(190, 198, 212), 9).Font = Enum.Font.GothamBold
+    local quickSpecs = {
+        {"Help", "info"}, {"Describe", "describe"}, {"My Tools", "tool"}, {"Players", "players"},
+        {"Dance", "dance"}, {"Fly", "fly"}
+    }
+    local quickButtons = {}
+    for index, spec in ipairs(quickSpecs) do
+        local row = math.floor((index - 1) / 3)
+        local column = (index - 1) % 3
+        local button = makeButton("Quick" .. spec[1]:gsub("%s", ""), spec[1],
+            UDim2.new(0, 14 + column * 104, 0, 218 + row * 31),
+            UDim2.new(0, 96, 0, 26), Color3.fromRGB(61, 68, 84))
+        quickButtons[#quickButtons + 1] = {button = button, command = spec[2]}
+    end
+
+    makeLabel("ResponseLabel", "GROQ RESPONSE", UDim2.new(0, 14, 0, 282), UDim2.new(1, -28, 0, 17), Color3.fromRGB(190, 198, 212), 9).Font = Enum.Font.GothamBold
+    local outputFrame = Instance.new("ScrollingFrame")
+    outputFrame.Name = "Response"
+    outputFrame.Position = UDim2.new(0, 14, 0, 302)
+    outputFrame.Size = UDim2.new(1, -28, 1, -314)
+    outputFrame.BackgroundColor3 = Color3.fromRGB(35, 40, 51)
+    outputFrame.BorderSizePixel = 0
+    outputFrame.ScrollBarThickness = 4
+    outputFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    outputFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    outputFrame.Parent = panel
+    local outputCorner = Instance.new("UICorner")
+    outputCorner.CornerRadius = UDim.new(0, 7)
+    outputCorner.Parent = outputFrame
+
+    local outputPadding = Instance.new("UIPadding")
+    outputPadding.PaddingLeft = UDim.new(0, 9)
+    outputPadding.PaddingRight = UDim.new(0, 9)
+    outputPadding.PaddingTop = UDim.new(0, 8)
+    outputPadding.PaddingBottom = UDim.new(0, 8)
+    outputPadding.Parent = outputFrame
+
+    local outputLabel = Instance.new("TextLabel")
+    outputLabel.Name = "ResponseText"
+    outputLabel.BackgroundTransparency = 1
+    outputLabel.Size = UDim2.new(1, -4, 0, 0)
+    outputLabel.AutomaticSize = Enum.AutomaticSize.Y
+    outputLabel.Font = Enum.Font.Gotham
+    outputLabel.Text = "Your Groq answers will appear here. The panel can be dragged by its title bar."
+    outputLabel.TextColor3 = Color3.fromRGB(225, 230, 239)
+    outputLabel.TextSize = 11
+    outputLabel.TextWrapped = true
+    outputLabel.TextXAlignment = Enum.TextXAlignment.Left
+    outputLabel.TextYAlignment = Enum.TextYAlignment.Top
+    outputLabel.Parent = outputFrame
+
+    local function setResponse(text)
+        outputLabel.Text = tostring(text or "")
+        task.defer(function()
+            outputFrame.CanvasPosition = Vector2.new(0, math.max(0, outputFrame.AbsoluteCanvasSize.Y - outputFrame.AbsoluteSize.Y))
+        end)
+    end
+
+    local busy = false
+    askButton.MouseButton1Click:Connect(function()
+        if busy then return end
+        local question = AI_FUNCTIONS.Trim(inputBox.Text)
+        if question == "" then
+            setResponse("Type a question first.")
+            return
+        end
+        busy = true
+        askButton.Text = "ASKING..."
+        setResponse("Thinking... Your answer will appear here when Groq finishes.")
+        local queued = AI_FUNCTIONS.QueueQuestion(question, LocalPlayer, function(answer, err)
+            busy = false
+            askButton.Text = "ASK GROQ"
+            setResponse(answer or err or "No response was returned.")
+        end, false)
+        if not queued then
+            busy = false
+            askButton.Text = "ASK GROQ"
+        end
+    end)
+
+    commandButton.MouseButton1Click:Connect(function()
+        local commandText = AI_FUNCTIONS.Trim(inputBox.Text)
+        if commandText == "" then
+            setResponse("Type a command such as fly, dance, follow PlayerName, or info.")
+            return
+        end
+        local commandBase = AI_COMMAND_PREFIX .. "ai"
+        local commandLower = AI_FUNCTIONS.SafeLower(commandText)
+        if commandLower:sub(1, #commandBase) == AI_FUNCTIONS.SafeLower(commandBase) then
+            AI_FUNCTIONS.ProcessChat(LocalPlayer, commandText)
+        else
+            commandText = commandText:gsub("^/", "")
+            commandText = commandText:gsub("^[Aa][Ii]%s+", "")
+            AI_FUNCTIONS.ProcessChat(LocalPlayer, commandBase .. " " .. commandText)
+        end
+        setResponse("Command submitted: " .. commandText .. "\nCommand results are announced in game chat.")
+    end)
+
+    for _, item in ipairs(quickButtons) do
+        item.button.MouseButton1Click:Connect(function()
+            AI_FUNCTIONS.ProcessChat(LocalPlayer, AI_COMMAND_PREFIX .. "ai " .. item.command)
+            setResponse("Quick action submitted: " .. item.command .. "\nCommand results are announced in game chat.")
+        end)
+    end
+
+    toggle.MouseButton1Click:Connect(function()
+        panel.Visible = not panel.Visible
+    end)
+    closeButton.MouseButton1Click:Connect(function()
+        panel.Visible = false
+    end)
+
+    -- Drag by the title bar on mouse or touch devices.
+    local dragging = false
+    local dragInput = nil
+    local dragStart = nil
+    local startPosition = nil
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPosition = panel.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    header.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            panel.Position = UDim2.new(
+                startPosition.X.Scale, startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    print("[AI] Groq Menu ready. Tap the blue AI button in the top-left corner to open it.")
+    return true
+end
+
 --========================================
 -- STARTUP
 --========================================
@@ -4566,7 +4950,7 @@ print("[AI] Teleport commands: /ai rejoin and /ai serverhop")
 print("[AI] Prefix: /ai prefix ! changes the marker; then use !ai hello. Reset with !ai prefix reset.")
 print("[AI] Universal commands: /ai follow, mimic, players, inspect, describe, objective, tool, come, sit, stand, crouch, wave, point, joke, compliment, announce")
 print("[AI] Whitelist: /ai whitelist [Username or DisplayName] | /ai unwhitelist [Username or DisplayName]")
-print("[AI] Whitelist control: " .. AI_COMMAND_PREFIX .. "ai whitelist Control On/Off (OFF by default; controls owner character only)")
+print("[AI] Whitelist control: " .. AI_COMMAND_PREFIX .. "ai whitelist Control On/Off (OFF by default; only avatar-control commands require this)")
 print("[AI] Remembered users: /ai remember (all whitelisted) or /ai remember [Username] | /ai unremember [Username]")
 if AI_FUNCTIONS.Trim(AUTOLOAD_URL) == "" then
     warn("[AI] Set AUTOLOAD_URL to a raw hosted script URL to enable auto-load after teleport.")
@@ -4574,7 +4958,13 @@ end
 print("[AI] Awareness: on-demand avatar, tools, target-under-crosshair, health, and position")
 print("[AI] Commands and movement initialized")
 print("[AI] Whitelist control state: " .. (whitelistControlEnabled and "ON" or "OFF"))
-print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (5s accepted / 10s denied)" or "OFF"))
+print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (10s whitelisted / 20s non-whitelisted)" or "OFF"))
 print("--------------------------------")
 
 AI_FUNCTIONS.SendAI("Online!")
+task.defer(function()
+    local ok, err = pcall(AI_FUNCTIONS.CreateGroqAssistantMenu)
+    if not ok then
+        warn("[AI] Groq Menu could not start: " .. tostring(err))
+    end
+end)
