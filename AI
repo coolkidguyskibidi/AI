@@ -4,14 +4,23 @@
 --========================================
 
 local API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
+local API_KEY_FILE = "roblox_ai_groq_key.txt"
+local AUTOLOAD_URL_FILE = "roblox_ai_autoload_url.txt"
+
+-- Load previously saved executor-local settings before opening the setup menu.
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(API_KEY_FILE) then
+        local savedKey = tostring(readfile(API_KEY_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if savedKey ~= "" then API_KEY = savedKey end
+    end
+end)
+
 -- A hosted copy can stay key-free: the teleport bootstrap restores this local secret.
 pcall(function()
     local shared = _G
     if type(getgenv) == "function" then
         local candidate = getgenv()
-        if type(candidate) == "table" then
-            shared = candidate
-        end
+        if type(candidate) == "table" then shared = candidate end
     end
     if type(shared.__ROBLOX_AI_GROQ_API_KEY) == "string"
         and shared.__ROBLOX_AI_GROQ_API_KEY ~= "" then
@@ -24,7 +33,23 @@ local MODEL = "openai/gpt-oss-20b"
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
 -- Leave blank to disable queued autoload (rejoin/serverhop will still work).
-local AUTOLOAD_URL = "https://raw.githubusercontent.com/coolkidguyskibidi/AI/refs/heads/main/AI"
+local AUTOLOAD_URL = ""
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(AUTOLOAD_URL_FILE) then
+        local savedUrl = tostring(readfile(AUTOLOAD_URL_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if savedUrl ~= "" then AUTOLOAD_URL = savedUrl end
+    end
+end)
+pcall(function()
+    local shared = _G
+    if type(getgenv) == "function" then
+        local candidate = getgenv()
+        if type(candidate) == "table" then shared = candidate end
+    end
+    if type(shared.__ROBLOX_AI_AUTOLOAD_URL) == "string" and shared.__ROBLOX_AI_AUTOLOAD_URL ~= "" then
+        AUTOLOAD_URL = shared.__ROBLOX_AI_AUTOLOAD_URL
+    end
+end)
 local WHITELIST_FILE = "roblox_ai_whitelist.json"
 local REMEMBERED_FILE = "roblox_ai_remembered.json"
 
@@ -65,6 +90,228 @@ local DANCE_ANIMATION_IDS = {
 if not LocalPlayer then
     warn("[AI] LocalPlayer is unavailable. Run this from a client context.")
     return
+end
+
+--========================================
+-- GROQ API KEY SETUP MENU
+--========================================
+
+local function ShowGroqSetupMenu()
+    local placeholder = "YOUR_NEW_GROQ_API_KEY_HERE"
+    local hasSavedKey = type(API_KEY) == "string" and API_KEY ~= "" and API_KEY ~= placeholder
+    local hasSavedUrl = type(AUTOLOAD_URL) == "string" and AUTOLOAD_URL ~= ""
+
+    local parent = nil
+    pcall(function()
+        if type(gethui) == "function" then parent = gethui() end
+    end)
+    if not parent then
+        pcall(function() parent = LocalPlayer:WaitForChild("PlayerGui", 8) end)
+    end
+    if not parent then
+        warn("[AI] Could not show Groq setup menu. Set API_KEY manually at the top of the script.")
+        return false
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "RobloxAIGroqSetup"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 9999
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Main"
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+    frame.Size = UDim2.new(0, 360, 0, 300)
+    frame.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    local frameCorner = Instance.new("UICorner")
+    frameCorner.CornerRadius = UDim.new(0, 12)
+    frameCorner.Parent = frame
+    local frameStroke = Instance.new("UIStroke")
+    frameStroke.Color = Color3.fromRGB(75, 85, 105)
+    frameStroke.Thickness = 1.2
+    frameStroke.Parent = frame
+
+    local function makeLabel(name, text, position, size, fontSize, color)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.BackgroundTransparency = 1
+        label.Position = position
+        label.Size = size
+        label.Font = Enum.Font.Gotham
+        label.Text = text
+        label.TextColor3 = color or Color3.fromRGB(205, 212, 224)
+        label.TextSize = fontSize or 11
+        label.TextWrapped = true
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+        return label
+    end
+
+    makeLabel("Title", "ROBLOX AI  •  GROQ SETUP", UDim2.new(0, 18, 0, 14), UDim2.new(1, -36, 0, 28), 17, Color3.fromRGB(245, 247, 250)).Font = Enum.Font.GothamBold
+    makeLabel("Description", "Enter your Groq API key to enable AI replies. Your key is not shown in chat.", UDim2.new(0, 18, 0, 45), UDim2.new(1, -36, 0, 30), 11)
+    makeLabel("KeyLabel", "GROQ API KEY", UDim2.new(0, 18, 0, 82), UDim2.new(1, -36, 0, 17), 10, Color3.fromRGB(190, 198, 212))
+
+    local function makeInput(name, position, placeholderText, existingText, textSize)
+        local box = Instance.new("TextBox")
+        box.Name = name
+        box.Position = position
+        box.Size = UDim2.new(1, -36, 0, 36)
+        box.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+        box.BorderSizePixel = 0
+        box.ClearTextOnFocus = false
+        box.Font = Enum.Font.Gotham
+        box.PlaceholderText = placeholderText
+        box.Text = existingText or ""
+        box.TextColor3 = Color3.fromRGB(245, 247, 250)
+        box.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
+        box.TextSize = textSize or 12
+        box.TextXAlignment = Enum.TextXAlignment.Left
+        box.Parent = frame
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 7)
+        corner.Parent = box
+        local padding = Instance.new("UIPadding")
+        padding.PaddingLeft = UDim.new(0, 10)
+        padding.PaddingRight = UDim.new(0, 10)
+        padding.Parent = box
+        return box
+    end
+
+    local keyBox = makeInput("APIKeyInput", UDim2.new(0, 18, 0, 102), "Paste Groq API key (gsk_...)", "", 12)
+    makeLabel("URLLabel", "RAW SCRIPT URL (optional; for teleport auto-load)", UDim2.new(0, 18, 0, 147), UDim2.new(1, -36, 0, 18), 10, Color3.fromRGB(190, 198, 212))
+    local urlBox = makeInput("AutoloadURLInput", UDim2.new(0, 18, 0, 168), "https://raw.githubusercontent.com/.../script.lua", AUTOLOAD_URL, 10)
+
+    local status = makeLabel("Status", (hasSavedKey and "A saved API key is available. " or "API key required. ") .. (hasSavedUrl and "Auto-load URL saved." or "Auto-load URL optional."), UDim2.new(0, 18, 0, 210), UDim2.new(1, -36, 0, 34), 10, Color3.fromRGB(160, 190, 175))
+    status.TextYAlignment = Enum.TextYAlignment.Center
+
+    local saveButton = Instance.new("TextButton")
+    saveButton.Name = "SaveAndStart"
+    saveButton.Position = UDim2.new(0, 18, 1, -48)
+    saveButton.Size = UDim2.new(0.5, -22, 0, 32)
+    saveButton.BackgroundColor3 = Color3.fromRGB(53, 126, 91)
+    saveButton.BorderSizePixel = 0
+    saveButton.Font = Enum.Font.GothamBold
+    saveButton.Text = "SAVE & START"
+    saveButton.TextColor3 = Color3.new(1, 1, 1)
+    saveButton.TextSize = 11
+    saveButton.Parent = frame
+    local saveCorner = Instance.new("UICorner")
+    saveCorner.CornerRadius = UDim.new(0, 7)
+    saveCorner.Parent = saveButton
+
+    local onceButton = Instance.new("TextButton")
+    onceButton.Name = "UseOnce"
+    onceButton.Position = UDim2.new(0.5, 4, 1, -48)
+    onceButton.Size = UDim2.new(0.5, -22, 0, 32)
+    onceButton.BackgroundColor3 = Color3.fromRGB(69, 91, 130)
+    onceButton.BorderSizePixel = 0
+    onceButton.Font = Enum.Font.GothamBold
+    onceButton.Text = "USE ONCE"
+    onceButton.TextColor3 = Color3.new(1, 1, 1)
+    onceButton.TextSize = 11
+    onceButton.Parent = frame
+    local onceCorner = Instance.new("UICorner")
+    onceCorner.CornerRadius = UDim.new(0, 7)
+    onceCorner.Parent = onceButton
+
+    local selected = false
+    local completed = Instance.new("BindableEvent")
+    local function finish(shouldSave)
+        if selected then return end
+        local key = tostring(keyBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if key == "" and hasSavedKey then key = API_KEY end
+        if key == "" or key == placeholder then
+            status.Text = "Please enter your Groq API key first."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+        if #key < 15 then
+            status.Text = "That key looks too short. Check that you copied the full key."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+
+        local url = tostring(urlBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if url == "" and hasSavedUrl then url = AUTOLOAD_URL end
+        if url ~= "" and not url:match("^https?://") then
+            status.Text = "The script URL must start with http:// or https://."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+        if url:match("github%.com/.*/blob/") then
+            status.Text = "Use the RAW GitHub URL, not the /blob/ page URL."
+            status.TextColor3 = Color3.fromRGB(240, 150, 130)
+            return
+        end
+
+        API_KEY = key
+        AUTOLOAD_URL = url
+        pcall(function()
+            local shared = _G
+            if type(getgenv) == "function" then
+                local candidate = getgenv()
+                if type(candidate) == "table" then shared = candidate end
+            end
+            shared.__ROBLOX_AI_GROQ_API_KEY = key
+            shared.__ROBLOX_AI_AUTOLOAD_URL = url
+        end)
+
+        if shouldSave then
+            local keyOK, keyError = pcall(function()
+                if type(writefile) ~= "function" then error("executor writefile is unavailable") end
+                writefile(API_KEY_FILE, key)
+            end)
+            local urlOK = true
+            local urlError = nil
+            if url ~= "" then
+                urlOK, urlError = pcall(function()
+                    if type(writefile) ~= "function" then error("executor writefile is unavailable") end
+                    writefile(AUTOLOAD_URL_FILE, url)
+                end)
+            end
+            if keyOK and urlOK then
+                status.Text = "Settings saved. Starting AI..."
+                status.TextColor3 = Color3.fromRGB(160, 220, 180)
+            else
+                status.Text = "Key applied for this run, but executor file saving failed."
+                status.TextColor3 = Color3.fromRGB(240, 190, 130)
+                warn("[AI] Could not save key: " .. tostring(keyError) .. "; URL: " .. tostring(urlError))
+            end
+        else
+            status.Text = "Key applied for this run. Starting AI..."
+            status.TextColor3 = Color3.fromRGB(160, 220, 180)
+        end
+        selected = true
+        completed:Fire()
+    end
+
+    saveButton.MouseButton1Click:Connect(function() finish(true) end)
+    onceButton.MouseButton1Click:Connect(function() finish(false) end)
+
+    local shown, showError = pcall(function() gui.Parent = parent end)
+    if not shown then
+        pcall(function() gui.Parent = LocalPlayer:WaitForChild("PlayerGui", 8) end)
+    end
+    if not gui.Parent then
+        completed:Destroy()
+        warn("[AI] Groq setup menu could not be displayed: " .. tostring(showError))
+        return false
+    end
+
+    completed.Event:Wait()
+    pcall(function() gui:Destroy() end)
+    completed:Destroy()
+    return true
+end
+
+local menuOK, menuError = pcall(ShowGroqSetupMenu)
+if not menuOK then
+    warn("[AI] Groq setup menu failed: " .. tostring(menuError))
 end
 
 math.randomseed(math.floor(os.clock() * 1000000) % 2147483647)
@@ -156,6 +403,7 @@ pcall(function()
     end
 end)
 shared.__ROBLOX_AI_GROQ_API_KEY = %q
+shared.__ROBLOX_AI_AUTOLOAD_URL = %q
 local getOK, source = pcall(function()
     return game:HttpGet(url)
 end)
@@ -176,7 +424,7 @@ local runOK, runError = pcall(compiled)
 if not runOK then
     warn("[AI] Autoload execution failed: " .. tostring(runError))
 end
-]=], url, API_KEY)
+]=], url, API_KEY, url)
 
     local queueOK, queueError = pcall(queueFunction, bootstrap)
     if not queueOK then
@@ -4299,7 +4547,7 @@ print("--------------------------------")
 print("[AI] Loaded successfully")
 print("[AI] Local player: " .. LocalPlayer.Name)
 if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
-    warn("[AI] Groq API key is not configured. Local commands can work, but AI text replies need your own API key at the top of the script.")
+    warn("[AI] Groq API key is not configured. Re-execute the script and enter it in the Groq setup menu.")
 end
 print("[AI] Owner: " .. OWNER_USERNAME)
 print("[AI] Model: " .. MODEL)
