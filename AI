@@ -4,9 +4,7 @@
 --========================================
 
 local API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
-local API_KEY_FILE = "roblox_ai_groq_key.txt"
-
--- Reuse a key passed by the teleport bootstrap / current executor environment.
+-- A hosted copy can stay key-free: the teleport bootstrap restores this local secret.
 pcall(function()
     local shared = _G
     if type(getgenv) == "function" then
@@ -20,23 +18,13 @@ pcall(function()
         API_KEY = shared.__ROBLOX_AI_GROQ_API_KEY
     end
 end)
-
--- Prefer the locally saved key when executor file storage is available.
-pcall(function()
-    if type(isfile) == "function" and type(readfile) == "function" and isfile(API_KEY_FILE) then
-        local storedKey = tostring(readfile(API_KEY_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-        if storedKey ~= "" then
-            API_KEY = storedKey
-        end
-    end
-end)
 local API_URL = "https://api.groq.com/openai/v1/chat/completions"
 local MODEL = "openai/gpt-oss-20b"
 
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
 -- Leave blank to disable queued autoload (rejoin/serverhop will still work).
-local AUTOLOAD_URL = "loadstring(game:HttpGet("https://raw.githubusercontent.com/coolkidguyskibidi/AI/refs/heads/main/AI"))()"
+local AUTOLOAD_URL = ""
 local WHITELIST_FILE = "roblox_ai_whitelist.json"
 local REMEMBERED_FILE = "roblox_ai_remembered.json"
 
@@ -77,256 +65,6 @@ local DANCE_ANIMATION_IDS = {
 if not LocalPlayer then
     warn("[AI] LocalPlayer is unavailable. Run this from a client context.")
     return
-end
-
---========================================
--- GROQ API KEY STARTUP MENU
---========================================
-
-local function ShowGroqKeyMenu()
-    local placeholderKey = "YOUR_NEW_GROQ_API_KEY_HERE"
-    local existingKeyAvailable = type(API_KEY) == "string"
-        and API_KEY ~= ""
-        and API_KEY ~= placeholderKey
-
-    local guiParent = nil
-    pcall(function()
-        if type(gethui) == "function" then
-            guiParent = gethui()
-        end
-    end)
-    if not guiParent then
-        pcall(function()
-            guiParent = game:GetService("CoreGui")
-        end)
-    end
-    if not guiParent then
-        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-            or LocalPlayer:WaitForChild("PlayerGui", 8)
-        guiParent = playerGui
-    end
-    if not guiParent then
-        warn("[AI] Could not create the API key menu. Set API_KEY at the top of the script.")
-        return
-    end
-
-    local screenGui = Instance.new("ScreenGui")
-    screenGui.Name = "RobloxAIKeySetup"
-    screenGui.ResetOnSpawn = false
-    screenGui.IgnoreGuiInset = true
-    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-    local frame = Instance.new("Frame")
-    frame.Name = "Main"
-    frame.AnchorPoint = Vector2.new(0.5, 0.5)
-    frame.Position = UDim2.new(0.5, 0, 0.5, 0)
-    frame.Size = UDim2.new(0, 360, 0, 224)
-    frame.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
-    frame.BorderSizePixel = 0
-    frame.Parent = screenGui
-
-    local frameCorner = Instance.new("UICorner")
-    frameCorner.CornerRadius = UDim.new(0, 12)
-    frameCorner.Parent = frame
-
-    local frameStroke = Instance.new("UIStroke")
-    frameStroke.Color = Color3.fromRGB(75, 85, 105)
-    frameStroke.Thickness = 1.2
-    frameStroke.Parent = frame
-
-    local title = Instance.new("TextLabel")
-    title.Name = "Title"
-    title.BackgroundTransparency = 1
-    title.Position = UDim2.new(0, 18, 0, 14)
-    title.Size = UDim2.new(1, -36, 0, 30)
-    title.Font = Enum.Font.GothamBold
-    title.Text = "ROBLOX AI  •  API SETUP"
-    title.TextColor3 = Color3.fromRGB(245, 247, 250)
-    title.TextSize = 18
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Parent = frame
-
-    local description = Instance.new("TextLabel")
-    description.Name = "Description"
-    description.BackgroundTransparency = 1
-    description.Position = UDim2.new(0, 18, 0, 48)
-    description.Size = UDim2.new(1, -36, 0, 35)
-    description.Font = Enum.Font.Gotham
-    description.Text = existingKeyAvailable
-        and "A saved key is available. Enter a new key or leave blank to keep it."
-        or "Paste your Groq API key below to start the AI."
-    description.TextColor3 = Color3.fromRGB(180, 188, 202)
-    description.TextSize = 11
-    description.TextWrapped = true
-    description.TextXAlignment = Enum.TextXAlignment.Left
-    description.Parent = frame
-
-    local keyBox = Instance.new("TextBox")
-    keyBox.Name = "APIKeyInput"
-    keyBox.Position = UDim2.new(0, 18, 0, 91)
-    keyBox.Size = UDim2.new(1, -36, 0, 38)
-    keyBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
-    keyBox.BorderSizePixel = 0
-    keyBox.ClearTextOnFocus = false
-    keyBox.Font = Enum.Font.Gotham
-    keyBox.PlaceholderText = "Groq API key (gsk_...)"
-    keyBox.Text = ""
-    keyBox.TextColor3 = Color3.fromRGB(245, 247, 250)
-    keyBox.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
-    keyBox.TextSize = 13
-    keyBox.TextXAlignment = Enum.TextXAlignment.Left
-    keyBox.Parent = frame
-
-    local keyCorner = Instance.new("UICorner")
-    keyCorner.CornerRadius = UDim.new(0, 7)
-    keyCorner.Parent = keyBox
-
-    local keyPadding = Instance.new("UIPadding")
-    keyPadding.PaddingLeft = UDim.new(0, 10)
-    keyPadding.PaddingRight = UDim.new(0, 10)
-    keyPadding.Parent = keyBox
-
-    local status = Instance.new("TextLabel")
-    status.Name = "Status"
-    status.BackgroundTransparency = 1
-    status.Position = UDim2.new(0, 18, 0, 134)
-    status.Size = UDim2.new(1, -36, 0, 26)
-    status.Font = Enum.Font.Gotham
-    status.Text = existingKeyAvailable
-        and "Your existing key is ready."
-        or "Your key is only used by this script for Groq requests."
-    status.TextColor3 = Color3.fromRGB(160, 190, 175)
-    status.TextSize = 10
-    status.TextWrapped = true
-    status.TextXAlignment = Enum.TextXAlignment.Left
-    status.Parent = frame
-
-    local saveButton = Instance.new("TextButton")
-    saveButton.Name = "SaveAndStart"
-    saveButton.Position = UDim2.new(0, 18, 1, -48)
-    saveButton.Size = UDim2.new(0.5, -22, 0, 32)
-    saveButton.BackgroundColor3 = Color3.fromRGB(53, 126, 91)
-    saveButton.BorderSizePixel = 0
-    saveButton.Font = Enum.Font.GothamBold
-    saveButton.Text = "SAVE & START"
-    saveButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-    saveButton.TextSize = 11
-    saveButton.Parent = frame
-
-    local saveCorner = Instance.new("UICorner")
-    saveCorner.CornerRadius = UDim.new(0, 7)
-    saveCorner.Parent = saveButton
-
-    local onceButton = Instance.new("TextButton")
-    onceButton.Name = "UseOnce"
-    onceButton.Position = UDim2.new(0.5, 4, 1, -48)
-    onceButton.Size = UDim2.new(0.5, -22, 0, 32)
-    onceButton.BackgroundColor3 = Color3.fromRGB(69, 91, 130)
-    onceButton.BorderSizePixel = 0
-    onceButton.Font = Enum.Font.GothamBold
-    onceButton.Text = "USE ONCE"
-    onceButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-    onceButton.TextSize = 11
-    onceButton.Parent = frame
-
-    local onceCorner = Instance.new("UICorner")
-    onceCorner.CornerRadius = UDim.new(0, 7)
-    onceCorner.Parent = onceButton
-
-    local event = Instance.new("BindableEvent")
-    local clicked = false
-    local function FinishSetup(shouldSave)
-        if clicked then
-            return
-        end
-        local enteredKey = tostring(keyBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
-        local selectedKey = enteredKey
-        if selectedKey == "" and existingKeyAvailable then
-            selectedKey = API_KEY
-        end
-        if selectedKey == "" or selectedKey == placeholderKey then
-            status.Text = "Paste a valid Groq API key first."
-            status.TextColor3 = Color3.fromRGB(240, 150, 130)
-            return
-        end
-        if #selectedKey < 15 then
-            status.Text = "That key looks too short. Check that you copied the full key."
-            status.TextColor3 = Color3.fromRGB(240, 150, 130)
-            return
-        end
-
-        API_KEY = selectedKey
-        if shouldSave then
-            local saved = false
-            local saveError = nil
-            pcall(function()
-                local shared = _G
-                if type(getgenv) == "function" then
-                    local candidate = getgenv()
-                    if type(candidate) == "table" then
-                        shared = candidate
-                    end
-                end
-                shared.__ROBLOX_AI_GROQ_API_KEY = selectedKey
-            end)
-            if type(writefile) == "function" then
-                local writeOK, writeResult = pcall(writefile, API_KEY_FILE, selectedKey)
-                saved = writeOK and writeResult ~= false
-                if not saved then
-                    saveError = tostring(writeResult)
-                end
-            end
-            if saved then
-                status.Text = "Key saved locally and applied. Starting..."
-            else
-                status.Text = "Key applied, but file saving is unavailable. It may need re-entry next run."
-                if saveError then
-                    warn("[AI] Could not save API key file: " .. saveError)
-                end
-            end
-        else
-            status.Text = "Key applied for this run only. Starting..."
-        end
-        status.TextColor3 = Color3.fromRGB(160, 220, 180)
-        clicked = true
-        event:Fire()
-    end
-
-    saveButton.MouseButton1Click:Connect(function()
-        FinishSetup(true)
-    end)
-    onceButton.MouseButton1Click:Connect(function()
-        FinishSetup(false)
-    end)
-
-    local parentOK, parentError = pcall(function()
-        screenGui.Parent = guiParent
-    end)
-    if not parentOK then
-        pcall(function()
-            screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui", 8)
-        end)
-    end
-    if not screenGui.Parent then
-        event:Destroy()
-        warn("[AI] API key menu could not be displayed: " .. tostring(parentError))
-        return
-    end
-
-    -- On phones, users can tap the box to open the keyboard.
-    pcall(function()
-        keyBox:CaptureFocus()
-    end)
-    event.Event:Wait()
-    pcall(function()
-        screenGui:Destroy()
-    end)
-    event:Destroy()
-end
-
-local menuOK, menuError = pcall(ShowGroqKeyMenu)
-if not menuOK then
-    warn("[AI] API key menu error: " .. tostring(menuError))
 end
 
 math.randomseed(math.floor(os.clock() * 1000000) % 2147483647)
@@ -484,18 +222,9 @@ local Whitelist = {}
 local Remembered = {}
 local whitelistControlEnabled = false -- Owner-only toggle; applies to the owner's character only.
 local cooldownEnabled = true
-local commandCooldowns = {} -- UserId -> last accepted /ai timestamp (5-second per-user cooldown).
-local deniedCooldowns = {} -- UserId -> last denial timestamp (10-second per-user cooldown).
+local commandCooldowns = {} -- keyed by UserId; accepted users get 5 seconds.
+local deniedCooldowns = {} -- unwhitelisted users get one denial every 10 seconds.
 local Naughtylist = {} -- current-session naughty list, keyed by UserId/name.
-local extraMovementState = {
-    noclipActive = false,
-    noclipConnection = nil,
-    noclipSavedCollision = {},
-    orbitPartsActive = false,
-    orbitPartsConnection = nil,
-    orbitPartsFolder = nil,
-    orbitPartsEntries = {},
-}
 
 AI_FUNCTIONS.GetSharedEnvironment = function()
     local shared = nil
@@ -843,217 +572,6 @@ AI_FUNCTIONS.GetCharacterParts = function(player)
     return character, humanoid, root
 end
 
-
--- Noclip is a local character setting. Original CanCollide values are saved
--- and restored when disabled; no other player's character is modified.
-AI_FUNCTIONS.SetNoclip = function(enabled)
-    enabled = enabled == true
-
-    if enabled then
-        local character = LocalPlayer.Character
-        if not character then
-            AI_FUNCTIONS.SendAI("Noclip could not start because your character is unavailable.")
-            return false
-        end
-        if extraMovementState.noclipActive then
-            AI_FUNCTIONS.SendAI("Noclip is already ON. Use /ai noclip off to stop it.")
-            return true
-        end
-
-        extraMovementState.noclipActive = true
-        extraMovementState.noclipSavedCollision = {}
-
-        local function applyNoclip()
-            local currentCharacter = LocalPlayer.Character
-            if not extraMovementState.noclipActive or not currentCharacter then
-                return
-            end
-            for _, item in ipairs(currentCharacter:GetDescendants()) do
-                if item:IsA("BasePart") then
-                    if extraMovementState.noclipSavedCollision[item] == nil then
-                        extraMovementState.noclipSavedCollision[item] = item.CanCollide
-                    end
-                    item.CanCollide = false
-                end
-            end
-        end
-
-        applyNoclip()
-        extraMovementState.noclipConnection = RunService.Stepped:Connect(function()
-            applyNoclip()
-        end)
-        AI_FUNCTIONS.SendAI("Noclip ON. Use /ai noclip off to restore normal collisions.")
-        return true
-    end
-
-    if not extraMovementState.noclipActive then
-        AI_FUNCTIONS.SendAI("Noclip is already OFF.")
-        return true
-    end
-
-    extraMovementState.noclipActive = false
-    if extraMovementState.noclipConnection then
-        extraMovementState.noclipConnection:Disconnect()
-        extraMovementState.noclipConnection = nil
-    end
-    for part, originalValue in pairs(extraMovementState.noclipSavedCollision) do
-        pcall(function()
-            if part and part.Parent then
-                part.CanCollide = originalValue
-            end
-        end)
-    end
-    extraMovementState.noclipSavedCollision = {}
-    AI_FUNCTIONS.SendAI("Noclip OFF. Original character collisions restored.")
-    return true
-end
-
--- OrbitParts uses anchored, non-colliding local visual copies of nearby loose
--- parts. It never moves, unanchors, or applies force to the real world parts.
-AI_FUNCTIONS.StopOrbitParts = function(silent)
-    extraMovementState.orbitPartsActive = false
-    if extraMovementState.orbitPartsConnection then
-        extraMovementState.orbitPartsConnection:Disconnect()
-        extraMovementState.orbitPartsConnection = nil
-    end
-    if extraMovementState.orbitPartsFolder then
-        pcall(function() extraMovementState.orbitPartsFolder:Destroy() end)
-        extraMovementState.orbitPartsFolder = nil
-    end
-    extraMovementState.orbitPartsEntries = {}
-    if not silent then
-        AI_FUNCTIONS.SendAI("OrbitParts stopped.")
-    end
-end
-
-AI_FUNCTIONS.StartOrbitParts = function()
-    if extraMovementState.orbitPartsActive then
-        AI_FUNCTIONS.SendAI("OrbitParts is already ON. Use /ai orbitparts off to stop it.")
-        return true
-    end
-
-    local character, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
-    if not character or not root then
-        AI_FUNCTIONS.SendAI("OrbitParts could not start because your character is unavailable.")
-        return false
-    end
-
-    local nearbyParts = {}
-    local overlapParams = OverlapParams.new()
-    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-    overlapParams.FilterDescendantsInstances = { character }
-    local queryOK, queryResult = pcall(function()
-        return Workspace:GetPartBoundsInRadius(root.Position, 32, overlapParams)
-    end)
-    if queryOK and type(queryResult) == "table" then
-        nearbyParts = queryResult
-    else
-        -- Fallback for environments where GetPartBoundsInRadius is unavailable.
-        for _, item in ipairs(Workspace:GetDescendants()) do
-            if item:IsA("BasePart") then
-                local withinRange = false
-                pcall(function()
-                    withinRange = (item.Position - root.Position).Magnitude <= 32
-                end)
-                if withinRange then
-                    table.insert(nearbyParts, item)
-                end
-            end
-        end
-    end
-
-    local folder = Instance.new("Folder")
-    folder.Name = "LocalOrbitPartsVisuals"
-    folder.Parent = Workspace
-    extraMovementState.orbitPartsFolder = folder
-    extraMovementState.orbitPartsEntries = {}
-
-    local function isCharacterPart(part)
-        local ancestor = part.Parent
-        while ancestor and ancestor ~= Workspace do
-            if ancestor:IsA("Model") and ancestor:FindFirstChildOfClass("Humanoid") then
-                return true
-            end
-            ancestor = ancestor.Parent
-        end
-        return false
-    end
-
-    for _, sourcePart in ipairs(nearbyParts) do
-        if #extraMovementState.orbitPartsEntries >= 12 then
-            break
-        end
-        if sourcePart:IsA("BasePart")
-            and not sourcePart.Anchored
-            and sourcePart.Transparency < 0.98
-            and not sourcePart:IsDescendantOf(character)
-            and not isCharacterPart(sourcePart) then
-
-            local cloneOK, visual = pcall(function()
-                return sourcePart:Clone()
-            end)
-            if cloneOK and visual and visual:IsA("BasePart") then
-                -- Strip all child objects (including scripts) from the visual copy.
-                for _, child in ipairs(visual:GetChildren()) do
-                    child:Destroy()
-                end
-                visual.Name = "LocalOrbitPartVisual"
-                visual.Anchored = true
-                visual.CanCollide = false
-                visual.CanTouch = false
-                visual.CanQuery = false
-                visual.Massless = true
-                visual.AssemblyLinearVelocity = Vector3.zero
-                visual.AssemblyAngularVelocity = Vector3.zero
-                visual.Parent = folder
-
-                local index = #extraMovementState.orbitPartsEntries + 1
-                table.insert(extraMovementState.orbitPartsEntries, {
-                    visual = visual,
-                    angle = ((index - 1) / 12) * math.pi * 2,
-                    radius = 5 + ((index % 3) * 0.8),
-                    height = 2.4 + (((index % 3) - 1) * 1.2),
-                    rotation = sourcePart.CFrame - sourcePart.Position,
-                })
-            end
-        end
-    end
-
-    if #extraMovementState.orbitPartsEntries == 0 then
-        AI_FUNCTIONS.StopOrbitParts(true)
-        AI_FUNCTIONS.SendAI("No nearby loose parts were found within 32 studs. The original parts were left untouched.")
-        return false
-    end
-
-    extraMovementState.orbitPartsActive = true
-    extraMovementState.orbitPartsConnection = RunService.RenderStepped:Connect(function(deltaTime)
-        if not extraMovementState.orbitPartsActive then
-            return
-        end
-        local _, _, currentRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
-        if not currentRoot then
-            AI_FUNCTIONS.StopOrbitParts(true)
-            return
-        end
-        local advance = math.max(deltaTime or 0, 0) * 1.35
-        for _, entry in ipairs(extraMovementState.orbitPartsEntries) do
-            if entry.visual and entry.visual.Parent then
-                entry.angle = (entry.angle + advance) % (math.pi * 2)
-                local position = currentRoot.Position + Vector3.new(
-                    math.cos(entry.angle) * entry.radius,
-                    entry.height,
-                    math.sin(entry.angle) * entry.radius
-                )
-                entry.visual.CFrame = CFrame.new(position) * entry.rotation
-            end
-        end
-    end)
-
-    AI_FUNCTIONS.SendAI("OrbitParts ON. Orbiting " .. tostring(#extraMovementState.orbitPartsEntries)
-        .. " local visual copies. Real parts are not moved or affected. Use /ai orbitparts off to stop.")
-    return true
-end
-
 --========================================
 -- CUSTOM R15 ANIMATIONS
 --========================================
@@ -1335,46 +853,6 @@ AI_FUNCTIONS.HasAny = function(text, words)
     return false
 end
 
-AI_FUNCTIONS.GetVisiblePlayerTools = function(player)
-    local equipped = {}
-    local backpackTools = {}
-    local backpackVisible = false
-
-    if not player then
-        return equipped, backpackTools, backpackVisible
-    end
-
-    local character = player.Character
-    if character then
-        local ok, children = pcall(function() return character:GetChildren() end)
-        if ok and type(children) == "table" then
-            for _, child in ipairs(children) do
-                if child:IsA("Tool") then
-                    AI_FUNCTIONS.Append(equipped, child.Name)
-                end
-            end
-        end
-    end
-
-    local backpack = nil
-    pcall(function()
-        backpack = player:FindFirstChild("Backpack") or player:FindFirstChildOfClass("Backpack")
-    end)
-    if backpack then
-        backpackVisible = true
-        local ok, children = pcall(function() return backpack:GetChildren() end)
-        if ok and type(children) == "table" then
-            for _, child in ipairs(children) do
-                if child:IsA("Tool") then
-                    AI_FUNCTIONS.Append(backpackTools, child.Name)
-                end
-            end
-        end
-    end
-
-    return equipped, backpackTools, backpackVisible
-end
-
 AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
     if not character then
         return nil
@@ -1394,7 +872,7 @@ AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
         "coordinate", "position", "where am i", "where is my", "location", "coordinates"
     })
     local wantsTools = AI_FUNCTIONS.HasAny(question, {
-        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment", "weapon", "weapons"
+        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment"
     })
 
     if wantsAvatarDetails then
@@ -1405,23 +883,44 @@ AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
             elseif child:IsA("Shirt") or child:IsA("Pants") or child:IsA("ShirtGraphic") or child:IsA("BodyColors") then
                 AI_FUNCTIONS.Append(visibleItems, child.ClassName)
             end
-            if #visibleItems >= 10 then
+            if #visibleItems >= 8 then
                 break
             end
         end
-        AI_FUNCTIONS.Append(details, "Visible avatar items: " .. (#visibleItems > 0 and table.concat(visibleItems, ", ") or "none identified"))
-    end
-
-    if wantsTools then
-        local equippedNames, backpackNames, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(player)
-        AI_FUNCTIONS.Append(details, "Equipped tools: " .. (#equippedNames > 0 and table.concat(equippedNames, ", ") or "none detected"))
-        if backpackVisible then
-            AI_FUNCTIONS.Append(details, "Tools visible in backpack: " .. (#backpackNames > 0 and table.concat(backpackNames, ", ") or "none detected"))
+        if #visibleItems > 0 then
+            AI_FUNCTIONS.Append(details, "Visible avatar items: " .. table.concat(visibleItems, ", "))
         else
-            AI_FUNCTIONS.Append(details, "Backpack contents: not visible/replicated to this client; only equipped tools can be confirmed")
+            AI_FUNCTIONS.Append(details, "Visible avatar items: none identified")
         end
     end
 
+    if wantsTools then
+        local toolNames = {}
+        local equippedNames = {}
+
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then
+                AI_FUNCTIONS.Append(toolNames, child.Name)
+                AI_FUNCTIONS.Append(equippedNames, child.Name)
+            end
+        end
+
+        if player then
+            local backpack = player:FindFirstChildOfClass("Backpack")
+            if backpack then
+                for _, child in ipairs(backpack:GetChildren()) do
+                    if child:IsA("Tool") then
+                        AI_FUNCTIONS.Append(toolNames, child.Name)
+                    end
+                end
+            end
+        end
+
+        AI_FUNCTIONS.Append(details, "Equipped tools: " .. (#equippedNames > 0 and table.concat(equippedNames, ", ") or "none"))
+        AI_FUNCTIONS.Append(details, "Tools in inventory: " .. (#toolNames > 0 and table.concat(toolNames, ", ") or "none detected"))
+    end
+
+    -- Health and coordinates are added only when the player explicitly asks for them.
     if wantsHealth and humanoid then
         AI_FUNCTIONS.Append(details, string.format("Health: %.0f/%.0f", humanoid.Health, humanoid.MaxHealth))
     end
@@ -1432,117 +931,13 @@ AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
     return table.concat(details, "\n")
 end
 
-AI_FUNCTIONS.FindPlayerMentionedInQuestion = function(question)
-    local q = AI_FUNCTIONS.SafeLower(question)
-    local bestPlayer = nil
-    local bestLength = 0
-    for _, player in ipairs(Players:GetPlayers()) do
-        local username = AI_FUNCTIONS.SafeLower(player.Name)
-        local displayName = AI_FUNCTIONS.SafeLower(player.DisplayName)
-        if username ~= "" and #username > bestLength and q:find(username, 1, true) then
-            bestPlayer = player
-            bestLength = #username
-        end
-        if displayName ~= "" and #displayName > bestLength and q:find(displayName, 1, true) then
-            bestPlayer = player
-            bestLength = #displayName
-        end
-    end
-    return bestPlayer
-end
-
-AI_FUNCTIONS.BuildNearbyPlayerContext = function(includeTools)
-    local _, _, localRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
-    if not localRoot then
-        return "Nearby player scan unavailable because the local character is not loaded."
-    end
-
-    local rows = {}
-    local allPlayers = Players:GetPlayers()
-    table.sort(allPlayers, function(a, b)
-        local _, _, ar = AI_FUNCTIONS.GetCharacterParts(a)
-        local _, _, br = AI_FUNCTIONS.GetCharacterParts(b)
-        local ad = ar and (ar.Position - localRoot.Position).Magnitude or math.huge
-        local bd = br and (br.Position - localRoot.Position).Magnitude or math.huge
-        return ad < bd
-    end)
-
-    for _, player in ipairs(allPlayers) do
-        if player ~= LocalPlayer then
-            local character, humanoid, root = AI_FUNCTIONS.GetCharacterParts(player)
-            if character and root then
-                local distance = (root.Position - localRoot.Position).Magnitude
-                if distance <= 120 then
-                    local row = AI_FUNCTIONS.GetPlayerName(player) .. " (" .. player.Name .. "), " .. string.format("%.0f studs away", distance)
-                    if humanoid then
-                        row = row .. ", health " .. string.format("%.0f/%.0f", humanoid.Health, humanoid.MaxHealth)
-                    end
-                    if includeTools then
-                        local equipped, backpack, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(player)
-                        row = row .. ", equipped tools: " .. (#equipped > 0 and table.concat(equipped, ", ") or "none detected")
-                        if backpackVisible then
-                            row = row .. ", backpack tools: " .. (#backpack > 0 and table.concat(backpack, ", ") or "none detected")
-                        else
-                            row = row .. ", backpack tools not visible to this client"
-                        end
-                    end
-                    AI_FUNCTIONS.Append(rows, row)
-                    if #rows >= 8 then break end
-                end
-            end
-        end
-    end
-
-    return #rows > 0 and table.concat(rows, "\n") or "No other player characters were detected within 120 studs."
-end
-
-AI_FUNCTIONS.BuildNearbyWorldContext = function(radius)
-    local _, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
-    if not root then
-        return "Nearby world scan unavailable because the local character is not loaded."
-    end
-
-    local params = OverlapParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
-    params.MaxParts = 160
-
-    local ok, parts = pcall(function()
-        return Workspace:GetPartBoundsInRadius(root.Position, radius or 65, params)
-    end)
-    if not ok or type(parts) ~= "table" then
-        return "Nearby world objects could not be scanned by this client."
-    end
-
-    local seen = {}
-    local rows = {}
-    for _, part in ipairs(parts) do
-        if part:IsA("BasePart") then
-            local model = part:FindFirstAncestorOfClass("Model")
-            local humanoid = model and model:FindFirstChildOfClass("Humanoid")
-            if not humanoid then
-                local object = model or part
-                local objectName = object.Name
-                local key = object:GetFullName()
-                if not seen[key] then
-                    seen[key] = true
-                    local distance = (part.Position - root.Position).Magnitude
-                    local row = objectName .. " (" .. object.ClassName .. "), " .. string.format("%.0f studs away", distance)
-                    if part ~= object then
-                        row = row .. ", sample part " .. part.Name
-                    end
-                    row = row .. ", material " .. tostring(part.Material)
-                    AI_FUNCTIONS.Append(rows, row)
-                    if #rows >= 12 then break end
-                end
-            end
-        end
-    end
-
-    return #rows > 0 and table.concat(rows, "\n") or "No nearby non-character parts were detected in the scanned radius."
-end
-
 AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
+    -- Camera awareness is only valid for the local player. Never attach the
+    -- owner's camera view to another whitelisted speaker's question.
+    if speaker ~= LocalPlayer then
+        return nil
+    end
+
     local q = AI_FUNCTIONS.SafeLower(question)
     local asksSelfAvatar = AI_FUNCTIONS.HasAny(q, {
         "my avatar", "my character", "my outfit", "my skin", "what am i wearing", "how do i look",
@@ -1550,83 +945,43 @@ AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
         "my tools", "my inventory", "my backpack", "what am i holding", "what am i carrying"
     })
     local asksTools = AI_FUNCTIONS.HasAny(q, {
-        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment", "weapon", "weapons"
+        "my tool", "my tools", "what tool", "which tool", "what am i holding", "what am i carrying",
+        "my inventory", "my backpack", "what do i have equipped", "what is equipped", "what's equipped"
     })
     local asksAvatar = AI_FUNCTIONS.HasAny(q, { "avatar", "character", "outfit", "wearing", "accessor", "skin" })
     local asksPlayer = AI_FUNCTIONS.HasAny(q, {
-        "player", "players", "who is", "who's", "who am i looking at", "who am i facing",
-        "that person", "that guy", "that girl", "someone nearby", "anyone nearby"
+        "player", "who is", "who's", "who am i looking at", "who am i facing",
+        "that person", "that guy", "that girl"
     })
     local asksLook = AI_FUNCTIONS.HasAny(q, {
         "looking at", "look at", "what do i see", "what am i seeing", "what is this",
         "what's this", "what is that", "what's that", "in front of me", "the thing i'm looking",
         "what tool is this", "what tool is that", "identify this object", "identify this item"
     })
-    local asksSurroundings = AI_FUNCTIONS.HasAny(q, {
-        "surroundings", "what is around", "what's around", "around me", "near me", "nearby objects",
-        "nearby stuff", "environment", "what can you see", "what do you see", "describe the area",
-        "describe my area", "what is nearby", "what's nearby", "look around"
-    })
-    local asksOtherPlayerTools = asksTools and AI_FUNCTIONS.HasAny(q, {
-        "other player", "other players", "other people", "everyone's tools", "players' tools",
-        "who has", "their tools", "his tools", "her tools", "everyone's inventory"
-    })
     local asksObject = AI_FUNCTIONS.HasAny(q, {
-        "object", "item", "npc", "building", "block", "map", "area", "game world"
-    }) or asksLook or asksSurroundings
-    local asksGame = AI_FUNCTIONS.HasAny(q, {
-        "this game", "the map", "this map", "this area", "game world", "environment", "objective", "mission", "what should i do"
-    })
+        "object", "item", "npc", "building", "block", "map", "area", "environment", "game world"
+    }) or asksLook
+    local asksGame = AI_FUNCTIONS.HasAny(q, { "this game", "the map", "this map", "this area", "game world", "environment", "objective", "mission", "what should i do" })
     local wantsPosition = AI_FUNCTIONS.HasAny(q, { "coordinate", "position", "where am i", "location" })
     local wantsHealth = AI_FUNCTIONS.HasAny(q, { "health", " hp", "hp?", "hit points" })
-    local wantsNearbyPlayers = asksPlayer or AI_FUNCTIONS.HasAny(q, { "nearby players", "players around", "who is here", "who's here", "list players" })
 
     if not (asksSelfAvatar or asksAvatar or asksTools or asksPlayer or asksObject or asksGame or wantsPosition or wantsHealth) then
         return nil
     end
 
-    local context = {
-        "The following is based only on objects and character data replicated and visible to this client's game session. Missing data must be described as unavailable; do not guess."
-    }
+    local context = {}
     if asksGame then
         AI_FUNCTIONS.Append(context, "Experience PlaceId: " .. tostring(game.PlaceId))
-        AI_FUNCTIONS.Append(context, "Experience name: " .. tostring(game.Name))
     end
 
-    local mentionedPlayer = AI_FUNCTIONS.FindPlayerMentionedInQuestion(question)
-    local wantsMyDetails = asksSelfAvatar or AI_FUNCTIONS.HasAny(q, { "my tools", "my inventory", "my backpack", "what am i holding", "what am i carrying", "my character", "my avatar" })
-    local characterTarget = mentionedPlayer
-    if not characterTarget and wantsMyDetails then
-        characterTarget = speaker or LocalPlayer
-    elseif not characterTarget and (asksTools or asksAvatar or wantsPosition or wantsHealth) and not asksOtherPlayerTools then
-        characterTarget = speaker or LocalPlayer
+    local characterToDescribe = nil
+    local playerToDescribe = nil
+    if asksSelfAvatar or asksTools or ((wantsPosition or wantsHealth) and not asksPlayer) then
+        characterToDescribe = LocalPlayer.Character
+        playerToDescribe = LocalPlayer
     end
 
-    if characterTarget and (asksSelfAvatar or asksAvatar or asksTools or wantsPosition or wantsHealth or mentionedPlayer) then
-        local targetCharacter = characterTarget.Character
-        if targetCharacter then
-            AI_FUNCTIONS.Append(context, "Requested player snapshot:\n" .. tostring(AI_FUNCTIONS.GetCharacterSnapshot(targetCharacter, characterTarget, q)))
-        else
-            AI_FUNCTIONS.Append(context, AI_FUNCTIONS.GetPlayerName(characterTarget) .. "'s character is not currently loaded.")
-        end
-    elseif asksSelfAvatar and not characterTarget then
-        AI_FUNCTIONS.Append(context, "The requested player's character is not currently loaded.")
-    end
-
-    if asksOtherPlayerTools and not mentionedPlayer then
-        AI_FUNCTIONS.Append(context, "Visible tools carried by nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(true))
-    elseif wantsNearbyPlayers then
-        AI_FUNCTIONS.Append(context, "Nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(asksTools))
-    end
-
-    if asksSurroundings or asksGame then
-        AI_FUNCTIONS.Append(context, "Nearby world objects (within approximately 65 studs; limited sample):\n" .. AI_FUNCTIONS.BuildNearbyWorldContext(65))
-        if asksSurroundings then
-            AI_FUNCTIONS.Append(context, "Nearby players:\n" .. AI_FUNCTIONS.BuildNearbyPlayerContext(false))
-        end
-    end
-
-    if asksObject or asksPlayer or asksGame or (asksAvatar and not characterTarget) then
+    if asksObject or asksPlayer or asksGame or (asksAvatar and not asksSelfAvatar) then
         local camera = Workspace.CurrentCamera
         if camera then
             local viewport = camera.ViewportSize
@@ -1642,24 +997,38 @@ AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
                 local model = hit:FindFirstAncestorOfClass("Model")
                 local hitHumanoid = model and model:FindFirstChildOfClass("Humanoid")
                 local hitPlayer = model and Players:GetPlayerFromCharacter(model)
-                if hitHumanoid then
-                    AI_FUNCTIONS.Append(context, "Object under this client's screen center: character " .. (hitPlayer and (hitPlayer.DisplayName .. " (" .. hitPlayer.Name .. ")") or model.Name))
-                    if hitPlayer and (asksTools or asksPlayer) then
-                        AI_FUNCTIONS.Append(context, "Tools on the player under the screen center:\n" .. tostring(AI_FUNCTIONS.GetCharacterSnapshot(model, hitPlayer, q)))
+
+                if hitHumanoid and (asksPlayer or asksAvatar or asksLook) then
+                    characterToDescribe = model
+                    playerToDescribe = hitPlayer
+                    AI_FUNCTIONS.Append(context, "Object under the center of the player's screen: character " .. (hitPlayer and hitPlayer.DisplayName or model.Name))
+                elseif asksObject then
+                    local objectName = model and model.Name or hit.Name
+                    AI_FUNCTIONS.Append(context, "Object under the center of the player's screen: " .. objectName
+                        .. "; hit part: " .. hit.Name
+                        .. "; class: " .. hit.ClassName
+                        .. "; material: " .. tostring(hit.Material))
+                    if hitHumanoid then
+                        characterToDescribe = model
+                        playerToDescribe = hitPlayer
                     end
-                elseif asksObject or asksLook then
-                    AI_FUNCTIONS.Append(context, "Object under this client's screen center: " .. (model and model.Name or hit.Name)
-                        .. "; hit part: " .. hit.Name .. "; class: " .. hit.ClassName
-                        .. "; material: " .. tostring(hit.Material)
-                        .. "; distance: " .. string.format("%.0f studs", (hit.Position - camera.CFrame.Position).Magnitude))
                 end
             elseif asksObject or asksLook then
-                AI_FUNCTIONS.Append(context, "The screen center is not currently pointing at a detectable object.")
+                AI_FUNCTIONS.Append(context, "The center of the player's screen is not currently pointing at a detectable object.")
             end
         end
     end
 
-    if #context <= 1 then
+    if characterToDescribe then
+        local snapshot = AI_FUNCTIONS.GetCharacterSnapshot(characterToDescribe, playerToDescribe, q)
+        if snapshot then
+            AI_FUNCTIONS.Append(context, snapshot)
+        end
+    elseif asksSelfAvatar then
+        AI_FUNCTIONS.Append(context, "The local player's character is not currently loaded.")
+    end
+
+    if #context == 0 then
         return nil
     end
     return table.concat(context, "\n")
@@ -1682,9 +1051,6 @@ Only add detail when the player explicitly asks for it, and keep even detailed r
 Do not randomly mention commands, movement, autopilot, exploration, spin, dance, backflip, float, or orbit.
 Do not volunteer coordinates, health, player statistics, or a list of nearby objects. Only discuss those details when the player explicitly asks.
 Use live game context only when it directly answers the player's question. Never dump the context, describe unrelated objects, or guess details that are not provided.
-You can use the current client-visible surroundings, nearby replicated objects, player names/distances, character state, and tool lists when those details are supplied in LIVE GAME CONTEXT.
-For tools, clearly distinguish equipped tools from backpack tools. Other players' backpack contents may not replicate to this client; when context says unavailable, say you can only confirm equipped tools rather than guessing.
-For surroundings, describe only the sampled nearby objects and the object under the screen center when provided. This is not a complete map scan.
 Only discuss game controls when the player asks about them.
 Do not repeat the question or list unrelated information.
 If you do not know something, say so clearly.
@@ -3795,12 +3161,14 @@ AI_FUNCTIONS.InspectPlayer = function(query)
             AI_FUNCTIONS.Append(details, string.format("%.0f studs away", (root.Position - myRoot.Position).Magnitude))
         end
     end
-    local equipped, backpackTools, backpackVisible = AI_FUNCTIONS.GetVisiblePlayerTools(targetPlayer)
-    AI_FUNCTIONS.Append(details, "Equipped: " .. (#equipped > 0 and table.concat(equipped, ", ") or "none detected"))
-    if backpackVisible then
-        AI_FUNCTIONS.Append(details, "Backpack: " .. (#backpackTools > 0 and table.concat(backpackTools, ", ") or "none detected"))
+    local tools = {}
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("Tool") then AI_FUNCTIONS.Append(tools, child.Name) end
+    end
+    if #tools > 0 then
+        AI_FUNCTIONS.Append(details, "Equipped: " .. table.concat(tools, ", "))
     else
-        AI_FUNCTIONS.Append(details, "Backpack contents are not visible to this client")
+        AI_FUNCTIONS.Append(details, "No equipped tool detected")
     end
     AI_FUNCTIONS.SendAI(table.concat(details, ". ") .. ".")
 end
@@ -3971,7 +3339,7 @@ end
 AI_FUNCTIONS.SendCommandInfo = function()
     AI_FUNCTIONS.SendAI("Prefix: /ai prefix ! changes /ai to !ai; use !ai prefix reset to restore. New: /ai follow [player], /ai mimic [player] or /ai mimic off, /ai players, /ai inspect [player], /ai describe, /ai objective, /ai tool, /ai come [player].")
     AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message].")
-    AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, noclip (toggle; on/off), orbitparts (visual copies; on/off), goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
+    AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
 end
 
 AI_FUNCTIONS.ResetOwnCharacter = function()
@@ -4460,20 +3828,8 @@ AI_FUNCTIONS.HandleOwnerCommand = function(args)
     elseif lower == "heal" then
         AI_FUNCTIONS.SendAI("Healing is controlled by the game server. Use the game's healing item or a server-provided heal command.")
         return true
-    elseif lower == "noclip" then
-        AI_FUNCTIONS.SetNoclip(not extraMovementState.noclipActive)
-        return true
-    elseif lower == "noclip on" then
-        AI_FUNCTIONS.SetNoclip(true)
-        return true
-    elseif lower == "noclip off" then
-        AI_FUNCTIONS.SetNoclip(false)
-        return true
-    elseif lower == "orbitparts" or lower == "orbitparts on" then
-        AI_FUNCTIONS.StartOrbitParts()
-        return true
-    elseif lower == "orbitparts off" or lower == "orbitparts stop" then
-        AI_FUNCTIONS.StopOrbitParts(false)
+    elseif lower == "noclip" or lower == "noclip on" or lower == "noclip off" then
+        AI_FUNCTIONS.SendAI("Noclip isn't universal; it needs game-authorized collision controls, so I won't force it here.")
         return true
     elseif lower == "info" or lower == "commands" then
         AI_FUNCTIONS.SendCommandInfo()
@@ -4687,7 +4043,6 @@ AI_FUNCTIONS.IsRestrictedCommand = function(args)
         or lower == "compliment" or lower:match("^compliment%s+") ~= nil
         or lower == "announce" or lower:match("^announce%s+") ~= nil
         or lower == "heal" or lower == "noclip" or lower == "noclip on" or lower == "noclip off"
-        or lower == "orbitparts" or lower == "orbitparts on" or lower == "orbitparts off" or lower == "orbitparts stop"
         or lower == "fling" or lower:match("^fling%s+") ~= nil
         or lower == "whitelist" or lower:match("^whitelist%s") ~= nil
         or lower == "unwhitelist" or lower:match("^unwhitelist%s") ~= nil
@@ -4724,8 +4079,6 @@ AI_FUNCTIONS.IsWhitelistControlCommand = function(args)
         or lower == "follow" or lower:match("^follow%s+.+$") ~= nil
         or lower == "mimic" or lower == "mimic off" or lower == "mimic stop"
         or lower:match("^mimic%s+.+$") ~= nil
-        or lower == "noclip" or lower == "noclip on" or lower == "noclip off"
-        or lower == "orbitparts" or lower == "orbitparts on" or lower == "orbitparts off" or lower == "orbitparts stop"
 end
 
 --========================================
@@ -4754,62 +4107,59 @@ AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
     end
 
     local args = AI_FUNCTIONS.Trim(fullText:sub(#commandBase + 1))
+    -- This is a local-client assistant: the account running this client is its owner.
+    -- Avoid a hard-coded username check that can silently reject the actual local owner.
     local isOwner = speaker.UserId == LocalPlayer.UserId
     local isWhitelisted = AI_FUNCTIONS.IsWhitelisted(speaker)
     local isNaughty = AI_FUNCTIONS.IsNaughtylisted(speaker)
-    local userId = speaker.UserId
-    local now = os.clock()
 
-    -- TextChatService and legacy Chatted can both report one message. Duplicate
-    -- filtering is deliberately short and happens BEFORE any cooldown decision.
-    local key = tostring(userId) .. "|" .. AI_FUNCTIONS.SafeLower(fullText)
-    local previousSeen = recentlyHandled[key]
-    if previousSeen and (now - previousSeen) < 0.25 then
-        return
-    end
-    recentlyHandled[key] = now
-    for oldKey, oldTime in pairs(recentlyHandled) do
-        if now - oldTime > 12 then
-            recentlyHandled[oldKey] = nil
-        end
-    end
-
-    -- Non-whitelisted, non-naughtylisted users get one denial per 10 seconds.
-    -- The timestamp is per UserId, so one person's attempts never affect another.
+    -- Naughty-listed players may still chat with the AI, but cannot control the owner's avatar unless whitelisted too.
+    -- Other unapproved users get a clear denial, but only once every 10 seconds.
     if not isOwner and not isWhitelisted and not isNaughty then
-        if not cooldownEnabled then
-            AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
-        else
-            local lastDenied = deniedCooldowns[userId]
-            local elapsed = lastDenied and (now - lastDenied) or math.huge
-            if elapsed >= 10 then
-                deniedCooldowns[userId] = now
+        if cooldownEnabled then
+            local nowDenied = os.clock()
+            local lastDenied = deniedCooldowns[speaker.UserId]
+            if not lastDenied or nowDenied - lastDenied >= 10 then
+                deniedCooldowns[speaker.UserId] = nowDenied
                 AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
             end
+        else
+            AI_FUNCTIONS.SendAI("You Cannot Use Me, Only Whitelisted")
         end
         return
     end
 
     if args == "" then
-        if isOwner then
-            AI_FUNCTIONS.SendCommandInfo()
-        end
+        if isOwner then AI_FUNCTIONS.SendCommandInfo() end
         return
     end
 
-    -- Every accepted non-owner (whitelisted or naughtylisted) has an independent
-    -- 5-second /ai cooldown. The owner bypasses it. Rejected attempts do not
-    -- restart the timer, so it expires exactly five seconds after acceptance.
+    -- Prevent double processing (SendingMessage + MessageReceived + Chatted).
+    -- A short window avoids dropping a user's quick repeated /ai question.
+    local key = tostring(speaker.UserId) .. "|" .. fullText
+    local now = os.clock()
+    if recentlyHandled[key] and (now - recentlyHandled[key]) < 0.9 then
+        return
+    end
+    recentlyHandled[key] = now
+
+    -- Keep this cache small.
+    for oldKey, oldTime in pairs(recentlyHandled) do
+        if now - oldTime > 10 then
+            recentlyHandled[oldKey] = nil
+        end
+    end
+
+    -- Each whitelisted non-owner gets a 5-second command cooldown.
+    -- Owner can always administer the script and bypasses this cooldown.
     if not isOwner and cooldownEnabled then
-        local lastUsed = commandCooldowns[userId]
-        local elapsed = lastUsed and (now - lastUsed) or math.huge
-        if elapsed < 5 then
-            local remaining = math.max(1, math.ceil(5 - elapsed))
-            AI_FUNCTIONS.SendAI("Please wait " .. tostring(remaining)
-                .. " seconds before using " .. AI_COMMAND_PREFIX .. "ai again.")
+        local nowCooldown = os.clock()
+        local lastUsed = commandCooldowns[speaker.UserId]
+        if lastUsed and nowCooldown - lastUsed < 5 then
+            AI_FUNCTIONS.SendAI("Please wait " .. tostring(math.ceil(5 - (nowCooldown - lastUsed))) .. " seconds before using " .. AI_COMMAND_PREFIX .. "ai again.")
             return
         end
-        commandCooldowns[userId] = now
+        commandCooldowns[speaker.UserId] = nowCooldown
     end
 
     if isOwner then
@@ -4866,7 +4216,7 @@ local receivedListenerOK, receivedListenerError = pcall(function()
         end
 
         local speaker = Players:GetPlayerByUserId(message.TextSource.UserId)
-        if speaker and speaker.UserId ~= LocalPlayer.UserId then
+        if speaker then
             AI_FUNCTIONS.HandleCopiedChatMessage(speaker, message.Text)
             AI_FUNCTIONS.ProcessChat(speaker, message.Text)
         end
@@ -4880,13 +4230,7 @@ end
 
 -- Legacy chat / executor compatibility fallback. Duplicate events are filtered above.
 AI_FUNCTIONS.HookPlayerChat = function(player)
-    local modernChatActive = TextChatService.ChatVersion == Enum.ChatVersion.TextChatService
-    if not player or (receivedListenerOK and modernChatActive) then
-        return
-    end
-    -- In modern chat, SendingMessage handles the local player's own messages.
-    -- In legacy chat, Chatted is used as the fallback even if signal connections exist.
-    if player.UserId == LocalPlayer.UserId and sendingListenerOK and modernChatActive then
+    if not player then
         return
     end
     local connected, connectError = pcall(function()
@@ -4907,14 +4251,6 @@ end
 Players.PlayerAdded:Connect(AI_FUNCTIONS.HookPlayerChat)
 
 Players.PlayerRemoving:Connect(function(player)
-    commandCooldowns[player.UserId] = nil
-    deniedCooldowns[player.UserId] = nil
-    local keyPrefix = tostring(player.UserId) .. "|"
-    for key in pairs(recentlyHandled) do
-        if key:sub(1, #keyPrefix) == keyPrefix then
-            recentlyHandled[key] = nil
-        end
-    end
     if copiedChatTarget == player then
         copiedChatTarget = nil
         copiedChatSeen = {}
@@ -4936,20 +4272,7 @@ LocalPlayer.CharacterAdded:Connect(function(character)
     StopCar()
     StopFly()
     AI_FUNCTIONS.StopCustomAnimation()
-    if extraMovementState.orbitPartsActive then
-        AI_FUNCTIONS.StopOrbitParts(true)
-    end
     task.wait(0.7)
-    if extraMovementState.noclipActive then
-        for _, item in ipairs(character:GetDescendants()) do
-            if item:IsA("BasePart") then
-                if extraMovementState.noclipSavedCollision[item] == nil then
-                    extraMovementState.noclipSavedCollision[item] = item.CanCollide
-                end
-                item.CanCollide = false
-            end
-        end
-    end
     AI_FUNCTIONS.BindHitDetection(character)
 
     if movementActive or spinActive then
@@ -4976,7 +4299,7 @@ print("--------------------------------")
 print("[AI] Loaded successfully")
 print("[AI] Local player: " .. LocalPlayer.Name)
 if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
-    warn("[AI] Groq API key is not configured. Re-execute the script and enter your key in the startup menu.")
+    warn("[AI] Groq API key is not configured. Local commands can work, but AI text replies need your own API key at the top of the script.")
 end
 print("[AI] Owner: " .. OWNER_USERNAME)
 print("[AI] Model: " .. MODEL)
@@ -5000,8 +4323,7 @@ print("[AI] Remembered users: /ai remember (all whitelisted) or /ai remember [Us
 if AI_FUNCTIONS.Trim(AUTOLOAD_URL) == "" then
     warn("[AI] Set AUTOLOAD_URL to a raw hosted script URL to enable auto-load after teleport.")
 end
-print("[AI] Awareness: on-demand surroundings, nearby players/objects, equipped and visible backpack tools, health, and position")
-print("[AI] Added movement commands: /ai noclip on/off; /ai orbitparts on/off (local visual copies only)")
+print("[AI] Awareness: on-demand avatar, tools, target-under-crosshair, health, and position")
 print("[AI] Commands and movement initialized")
 print("[AI] Whitelist control state: " .. (whitelistControlEnabled and "ON" or "OFF"))
 print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (5s accepted / 10s denied)" or "OFF"))
