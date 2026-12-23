@@ -28,7 +28,7 @@ pcall(function()
     end
 end)
 local API_URL = "https://api.groq.com/openai/v1/chat/completions"
-local MODEL = "openai/gpt-oss-20b"
+local MODEL = "openai/gpt-oss-120b"
 
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
