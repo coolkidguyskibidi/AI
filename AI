@@ -33,7 +33,7 @@ local MODEL = "openai/gpt-oss-20b"
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
 -- Leave blank to disable queued autoload (rejoin/serverhop will still work).
-local AUTOLOAD_URL = ""
+local AUTOLOAD_URL = "https://raw.githubusercontent.com/coolkidguyskibidi/AI/refs/heads/main/AI"
 pcall(function()
     if type(isfile) == "function" and type(readfile) == "function" and isfile(AUTOLOAD_URL_FILE) then
         local savedUrl = tostring(readfile(AUTOLOAD_URL_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
