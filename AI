@@ -24,7 +24,7 @@ local MODEL = "openai/gpt-oss-20b"
 -- Required for automatic reload after teleport: paste the RAW URL of this script here.
 -- Example format: https://raw.githubusercontent.com/USERNAME/REPOSITORY/branch/roblox_ai.lua
 -- Leave blank to disable queued autoload (rejoin/serverhop will still work).
-local AUTOLOAD_URL = ""
+local AUTOLOAD_URL = "https://raw.githubusercontent.com/coolkidguyskibidi/AI/refs/heads/main/AI"
 local WHITELIST_FILE = "roblox_ai_whitelist.json"
 local REMEMBERED_FILE = "roblox_ai_remembered.json"
 
