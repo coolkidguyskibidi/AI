@@ -3,12 +3,12 @@
 -- Local client script. Enter and save your Groq key in the startup setup window.
 --========================================
 
-local API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
+local API_KEY = ""
 local API_KEY_SAVED = false
 local API_KEY_FILE = "roblox_ai_groq_key.txt"
 local ROBLOX_USERNAME_FILE = "roblox_ai_username.txt"
 local AUTOLOAD_URL_FILE = "roblox_ai_autoload_url.txt"
-local KEY_SETUP_RESET_MARKER = "roblox_ai_key_setup_reset_done_v4_online_test.txt"
+local KEY_SETUP_RESET_MARKER = "roblox_ai_key_setup_reset_done_v5_remove_embedded_key.txt"
 local AUTOLOAD_URL = ""
 
 -- One-time key reset for testing the startup key system. This clears only the
@@ -21,7 +21,7 @@ pcall(function()
     end
 end)
 if not keyResetAlreadyDone then
-    API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
+    API_KEY = ""
     API_KEY_SAVED = false
 
     local keyFileCleared = false
@@ -898,8 +898,8 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
         error("This executor does not provide an HTTP request function.")
     end
 
-    if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
-        error("Add your fresh Groq API key in the API_KEY line.")
+    if API_KEY == "" or API_KEY == "" then
+        error("Enter your Groq API key in the startup setup menu.")
     end
 
     local body = {
@@ -1295,7 +1295,7 @@ AI_FUNCTIONS.IsNaughtylisted = function(player)
 end
 
 AI_FUNCTIONS.QueueQuestion = function(question, speaker, onComplete)
-    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "" then
         local message = "Save your Groq API key before using the AI."
         if type(onComplete) == "function" then
             pcall(onComplete, nil, message)
@@ -4257,7 +4257,7 @@ end
 --========================================
 
 AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
-    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "" then
         return
     end
     if not speaker or type(rawText) ~= "string" then
@@ -4500,7 +4500,7 @@ AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername)
         return false, "The username must match the Roblox account currently running this script: " .. tostring(LocalPlayer and LocalPlayer.Name or "unknown")
     end
 
-    if key == "" and API_KEY_SAVED and API_KEY ~= "" and API_KEY ~= "YOUR_NEW_GROQ_API_KEY_HERE" then
+    if key == "" and API_KEY_SAVED and API_KEY ~= "" and API_KEY ~= "" then
         key = API_KEY
     end
     if key == "" or #key < 15 then
@@ -4751,6 +4751,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 end
 
 AI_FUNCTIONS.CreateGroqAssistantMenu = function()
+    -- UI update: compact 300x320 maximum panel with a visible top-right Reset Key button.
     local parent = AI_FUNCTIONS.GetGuiParent()
     if not parent then
         warn("[AI] Groq Menu could not find PlayerGui/CoreGui.")
@@ -4789,12 +4790,13 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     panel.Position = UDim2.new(0.5, 0, 0.5, 0)
     local camera = Workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(360, 640)
-    local panelWidth = math.max(250, math.min(340, viewport.X - 24))
-    local panelHeight = math.max(300, math.min(360, viewport.Y - 28))
+    -- Compact mobile-friendly layout: the main panel stays at or below 300x320.
+    local panelWidth = math.max(250, math.min(300, viewport.X - 24))
+    local panelHeight = math.max(290, math.min(320, viewport.Y - 28))
     panel.Size = UDim2.fromOffset(panelWidth, panelHeight)
     local sizeConstraint = Instance.new("UISizeConstraint")
-    sizeConstraint.MinSize = Vector2.new(250, 300)
-    sizeConstraint.MaxSize = Vector2.new(340, 360)
+    sizeConstraint.MinSize = Vector2.new(250, 290)
+    sizeConstraint.MaxSize = Vector2.new(300, 320)
     sizeConstraint.Parent = panel
     panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
     panel.BorderSizePixel = 0
@@ -4814,7 +4816,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local title = Instance.new("TextLabel")
     title.BackgroundTransparency = 1
     title.Position = UDim2.new(0, 10, 0, 0)
-    title.Size = UDim2.new(1, -126, 1, 0)
+    title.Size = UDim2.new(1, -140, 1, 0)
     title.Font = Enum.Font.GothamBold
     title.Text = "GROQ AI MENU"
     title.TextColor3 = Color3.fromRGB(245, 247, 250)
@@ -4824,8 +4826,9 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local resetButton = Instance.new("TextButton")
     resetButton.Name = "ResetKey"
-    resetButton.Position = UDim2.new(1, -96, 0, 5)
-    resetButton.Size = UDim2.new(0, 58, 0, 24)
+    -- Keep Reset Key visible at the top-right, beside the close button.
+    resetButton.Position = UDim2.new(1, -108, 0, 5)
+    resetButton.Size = UDim2.new(0, 70, 0, 24)
     resetButton.BackgroundColor3 = Color3.fromRGB(91, 103, 128)
     resetButton.BorderSizePixel = 0
     resetButton.Font = Enum.Font.GothamBold
@@ -4850,8 +4853,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local hint = Instance.new("TextLabel")
     hint.BackgroundTransparency = 1
-    hint.Position = UDim2.new(0, 12, 0, 39)
-    hint.Size = UDim2.new(1, -24, 0, 24)
+    hint.Position = UDim2.new(0, 12, 0, 38)
+    hint.Size = UDim2.new(1, -24, 0, 23)
     hint.Font = Enum.Font.Gotham
     hint.Text = "Ask Groq privately or run /ai commands without typing in chat."
     hint.TextColor3 = Color3.fromRGB(180, 188, 202)
@@ -4862,8 +4865,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
-    inputBox.Position = UDim2.new(0, 12, 0, 66)
-    inputBox.Size = UDim2.new(1, -24, 0, 50)
+    inputBox.Position = UDim2.new(0, 12, 0, 64)
+    inputBox.Size = UDim2.new(1, -24, 0, 45)
     inputBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
@@ -4884,8 +4887,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local function makeButton(name, text, x, width, color)
         local button = Instance.new("TextButton")
         button.Name = name
-        button.Position = UDim2.new(x, 12, 0, 121)
-        button.Size = UDim2.new(width, -18, 0, 27)
+        button.Position = UDim2.new(x, 12, 0, 112)
+        button.Size = UDim2.new(width, -18, 0, 25)
         button.BackgroundColor3 = color
         button.BorderSizePixel = 0
         button.Font = Enum.Font.GothamBold
@@ -4901,7 +4904,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local quickTitle = Instance.new("TextLabel")
     quickTitle.BackgroundTransparency = 1
-    quickTitle.Position = UDim2.new(0, 12, 0, 154)
+    quickTitle.Position = UDim2.new(0, 12, 0, 141)
     quickTitle.Size = UDim2.new(1, -24, 0, 14)
     quickTitle.Font = Enum.Font.GothamBold
     quickTitle.Text = "QUICK ACTIONS"
@@ -4920,8 +4923,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         local innerWidth = panelWidth - 24
         local gap = 5
         local buttonWidth = (innerWidth - gap * 2) / 3
-        b.Position = UDim2.new(0, 12 + col * (buttonWidth + gap), 0, 172 + row * 27)
-        b.Size = UDim2.new(0, buttonWidth, 0, 23)
+        b.Position = UDim2.new(0, 12 + col * (buttonWidth + gap), 0, 159 + row * 25)
+        b.Size = UDim2.new(0, buttonWidth, 0, 22)
         b.BackgroundColor3 = Color3.fromRGB(61, 68, 84)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.GothamBold
@@ -4935,7 +4938,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local responseTitle = Instance.new("TextLabel")
     responseTitle.BackgroundTransparency = 1
-    responseTitle.Position = UDim2.new(0, 12, 0, 230)
+    responseTitle.Position = UDim2.new(0, 12, 0, 213)
     responseTitle.Size = UDim2.new(1, -24, 0, 14)
     responseTitle.Font = Enum.Font.GothamBold
     responseTitle.Text = "GROQ RESPONSE"
@@ -4946,8 +4949,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local outputFrame = Instance.new("ScrollingFrame")
     outputFrame.Name = "Response"
-    outputFrame.Position = UDim2.new(0, 12, 0, 248)
-    outputFrame.Size = UDim2.new(1, -24, 1, -260)
+    outputFrame.Position = UDim2.new(0, 12, 0, 231)
+    outputFrame.Size = UDim2.new(1, -24, 1, -243)
     outputFrame.BackgroundColor3 = Color3.fromRGB(35, 40, 51)
     outputFrame.BorderSizePixel = 0
     outputFrame.ScrollBarThickness = 4
@@ -5172,7 +5175,7 @@ end
 print("--------------------------------")
 print("[AI] Loaded successfully")
 print("[AI] Local player: " .. LocalPlayer.Name)
-if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+if API_KEY == "" or API_KEY == "" then
     warn("[AI] Groq API key is not configured yet. Complete the startup Groq setup window.")
 end
 print("[AI] Owner username: " .. OWNER_USERNAME .. " (saved: " .. tostring(USERNAME_SAVED) .. ")")
