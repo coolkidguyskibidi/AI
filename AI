@@ -944,8 +944,81 @@ AI_FUNCTIONS.StartDance = function(danceNumber)
 end
 
 --========================================
--- GROQ REQUEST
+-- GROQ REQUEST + RATE-LIMIT PROTECTION
 --========================================
+
+-- The selected Groq models may have relatively low request-per-minute limits.
+-- Keep all calls serialized and leave a small gap between every HTTP request.
+-- This is a local safeguard; other apps sharing the same Groq organization/key
+-- can still consume quota.
+local GROQ_MIN_REQUEST_GAP = 6.25
+local GROQ_MAX_AUTOWAIT_SECONDS = 60
+local GROQ_MAX_RATE_LIMIT_RETRIES = 1
+local GROQ_MAX_SERVER_RETRIES = 2
+local groqLastRequestAt = 0
+local groqBlockedUntil = 0
+
+local function GetGroqHeader(headers, wantedName)
+    if type(headers) ~= "table" then return nil end
+    local wanted = tostring(wantedName or ""):lower()
+    for name, value in pairs(headers) do
+        if tostring(name):lower() == wanted then
+            return tostring(value)
+        end
+    end
+    return nil
+end
+
+local function ParseGroqDuration(value)
+    local raw = tostring(value or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if raw == "" then return nil end
+
+    local direct = tonumber(raw)
+    if direct then return math.max(0, direct) end
+
+    -- Supports values such as "7.66s", "2m59.56s", and "350ms".
+    local total = 0
+    local found = false
+    for amount, unit in raw:gmatch("([%d%.]+)%s*([a-z]+)") do
+        local number = tonumber(amount)
+        if number then
+            if unit == "ms" then
+                total = total + (number / 1000)
+                found = true
+            elseif unit == "s" or unit == "sec" or unit == "secs" then
+                total = total + number
+                found = true
+            elseif unit == "m" or unit == "min" or unit == "mins" then
+                total = total + (number * 60)
+                found = true
+            elseif unit == "h" or unit == "hr" or unit == "hrs" then
+                total = total + (number * 3600)
+                found = true
+            end
+        end
+    end
+    if found then return math.max(0, total) end
+
+    local numericPart = tonumber(raw:match("([%d%.]+)"))
+    return numericPart and math.max(0, numericPart) or nil
+end
+
+local function WaitForGroqRequestSlot()
+    local blockedFor = groqBlockedUntil - os.clock()
+    if blockedFor > 0 then
+        if blockedFor > GROQ_MAX_AUTOWAIT_SECONDS then
+            error("GROQ_RATE_LIMIT: Wait about " .. tostring(math.ceil(blockedFor)) .. " seconds before trying again.")
+        end
+        task.wait(blockedFor)
+    end
+
+    local sinceLastRequest = os.clock() - groqLastRequestAt
+    local gapRemaining = GROQ_MIN_REQUEST_GAP - sinceLastRequest
+    if gapRemaining > 0 then
+        task.wait(gapRemaining)
+    end
+    groqLastRequestAt = os.clock()
+end
 
 AI_FUNCTIONS.GroqRequest = function(messages, maxTokens, options)
     options = options or {}
@@ -986,43 +1059,81 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens, options)
         Body = HttpService:JSONEncode(body)
     }
 
-    local requestOK, response = pcall(function() return httpRequest(requestData) end)
-    if not requestOK then error("HTTP request failed: " .. tostring(response):sub(1, 140)) end
-    if type(response) ~= "table" then error("HTTP returned no response object.") end
+    local attempt = 0
+    while true do
+        attempt = attempt + 1
+        WaitForGroqRequestSlot()
 
-    local responseBody = response.Body or response.body or response.ResponseBody
-    local statusCode = tonumber(response.StatusCode or response.status_code or response.Status)
-    if type(responseBody) ~= "string" or responseBody == "" then
-        error("Groq returned an empty response body. HTTP status: " .. tostring(statusCode or "unknown"))
-    end
-    if statusCode and statusCode >= 400 then
-        local shortBody = responseBody:gsub("[%c]", " "):sub(1, 180)
-        error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
-    end
+        local requestOK, response = pcall(function() return httpRequest(requestData) end)
+        if not requestOK then
+            if attempt <= GROQ_MAX_SERVER_RETRIES then
+                local backoff = math.min((2 ^ (attempt - 1)) + (math.random() * 0.5), 8)
+                task.wait(backoff)
+            else
+                error("HTTP request failed: " .. tostring(response):sub(1, 140))
+            end
+        elseif type(response) ~= "table" then
+            error("HTTP returned no response object.")
+        else
+            local responseBody = response.Body or response.body or response.ResponseBody
+            local statusCode = tonumber(response.StatusCode or response.status_code or response.Status)
+            local responseHeaders = response.Headers or response.headers or response.ResponseHeaders
 
-    local decodeOK, data = pcall(function() return HttpService:JSONDecode(responseBody) end)
-    if not decodeOK or type(data) ~= "table" then error("Groq returned invalid JSON.") end
-    if data.error then
-        local message = data.error.message or data.error.code or "Unknown Groq API error"
-        error("Groq API: " .. tostring(message):sub(1, 160))
-    end
+            if statusCode == 429 then
+                local waitSeconds = ParseGroqDuration(GetGroqHeader(responseHeaders, "retry-after"))
+                    or ParseGroqDuration(GetGroqHeader(responseHeaders, "x-ratelimit-reset-tokens"))
+                    or ParseGroqDuration(GetGroqHeader(responseHeaders, "x-ratelimit-reset-requests"))
+                    or (2 ^ attempt)
+                waitSeconds = math.max(waitSeconds, GROQ_MIN_REQUEST_GAP)
+                groqBlockedUntil = math.max(groqBlockedUntil, os.clock() + waitSeconds)
 
-    local choice = data.choices and data.choices[1]
-    local message = choice and choice.message
-    local content = message and message.content
-    local finishReason = choice and choice.finish_reason or nil
-    if type(content) == "table" then
-        local parts = {}
-        for _, part in ipairs(content) do
-            if type(part) == "table" and type(part.text) == "string" then
-                AI_FUNCTIONS.Append(parts, part.text)
+                if attempt <= GROQ_MAX_RATE_LIMIT_RETRIES and waitSeconds <= GROQ_MAX_AUTOWAIT_SECONDS then
+                    task.wait(waitSeconds + (math.random() * 0.25))
+                else
+                    error("GROQ_RATE_LIMIT: Wait about " .. tostring(math.ceil(waitSeconds)) .. " seconds before trying again.")
+                end
+            elseif statusCode and statusCode >= 500 and statusCode <= 599 then
+                if attempt <= GROQ_MAX_SERVER_RETRIES then
+                    local backoff = math.min((2 ^ (attempt - 1)) + (math.random() * 0.5), 8)
+                    task.wait(backoff)
+                else
+                    local shortBody = type(responseBody) == "string" and responseBody:gsub("[%c]", " "):sub(1, 160) or ""
+                    error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
+                end
+            elseif statusCode and statusCode >= 400 then
+                local shortBody = type(responseBody) == "string" and responseBody:gsub("[%c]", " "):sub(1, 180) or ""
+                error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
+            else
+                if type(responseBody) ~= "string" or responseBody == "" then
+                    error("Groq returned an empty response body. HTTP status: " .. tostring(statusCode or "unknown"))
+                end
+
+                local decodeOK, data = pcall(function() return HttpService:JSONDecode(responseBody) end)
+                if not decodeOK or type(data) ~= "table" then error("Groq returned invalid JSON.") end
+                if data.error then
+                    local message = data.error.message or data.error.code or "Unknown Groq API error"
+                    error("Groq API: " .. tostring(message):sub(1, 160))
+                end
+
+                local choice = data.choices and data.choices[1]
+                local message = choice and choice.message
+                local content = message and message.content
+                local finishReason = choice and choice.finish_reason or nil
+                if type(content) == "table" then
+                    local parts = {}
+                    for _, part in ipairs(content) do
+                        if type(part) == "table" and type(part.text) == "string" then
+                            AI_FUNCTIONS.Append(parts, part.text)
+                        end
+                    end
+                    content = table.concat(parts, " ")
+                end
+                content = AI_FUNCTIONS.Trim(content)
+                if content == "" then error("Groq returned an empty answer.") end
+                return content, finishReason
             end
         end
-        content = table.concat(parts, " ")
     end
-    content = AI_FUNCTIONS.Trim(content)
-    if content == "" then error("Groq returned an empty answer.") end
-    return content, finishReason
 end
 
 --========================================
@@ -1355,8 +1466,10 @@ If this player is on the naughty list, respond in a harmlessly cheeky way for li
     }
 
     local answerParts = {}
-    local maxContinuations = isQuickPing and 0 or 8
-    local tokenBudget = isQuickPing and 48 or 700
+    -- One normal answer can use at most two completions. A larger first
+    -- response budget avoids the old chain of up to nine separate API calls.
+    local maxContinuations = isQuickPing and 0 or 1
+    local tokenBudget = isQuickPing and 48 or 900
     for attempt = 1, maxContinuations + 1 do
         local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget, requestOptions)
         AI_FUNCTIONS.Append(answerParts, part)
@@ -1401,12 +1514,17 @@ AI_FUNCTIONS.StartQuestionWorker = function()
                 local problem = tostring(result)
                 warn("[AI] Groq request failed: " .. problem)
                 local friendlyError
-                if problem:find("API key", 1, true) then
+                if problem:find("GROQ_RATE_LIMIT:", 1, true) then
+                    local detail = problem:match("GROQ_RATE_LIMIT:%s*(.*)") or "Wait a little before sending another question."
+                    friendlyError = "Groq rate limit reached. " .. detail
+                elseif problem:find("API key", 1, true) then
                     friendlyError = "My Groq key is not configured. Open the Groq Menu and check your key."
-                elseif problem:find("HTTP", 1, true) then
-                    friendlyError = "Groq request failed. Check the API key, quota, or model response."
                 elseif problem:find("HTTP request function", 1, true) then
                     friendlyError = "This executor does not support the HTTP request needed for Groq."
+                elseif problem:find("HTTP 5", 1, true) then
+                    friendlyError = "Groq is temporarily busy. Please try again shortly."
+                elseif problem:find("HTTP", 1, true) then
+                    friendlyError = "Groq request failed. Check the API key, quota, or model response."
                 else
                     friendlyError = "My reply failed. Check the executor console for the error."
                 end
