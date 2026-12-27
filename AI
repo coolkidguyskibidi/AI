@@ -3,12 +3,13 @@
 -- Local client script. Enter and save your Groq key in the startup setup window.
 --========================================
 
-local API_KEY = ""
+local API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
 local API_KEY_SAVED = false
 local API_KEY_FILE = "roblox_ai_groq_key.txt"
 local ROBLOX_USERNAME_FILE = "roblox_ai_username.txt"
 local AUTOLOAD_URL_FILE = "roblox_ai_autoload_url.txt"
-local KEY_SETUP_RESET_MARKER = "roblox_ai_key_setup_reset_done_v5_remove_embedded_key.txt"
+local MODEL_FILE = "roblox_ai_model.txt"
+local KEY_SETUP_RESET_MARKER = "roblox_ai_key_setup_reset_done_v5_no_key_test.txt"
 local AUTOLOAD_URL = ""
 
 -- One-time key reset for testing the startup key system. This clears only the
@@ -21,7 +22,7 @@ pcall(function()
     end
 end)
 if not keyResetAlreadyDone then
-    API_KEY = ""
+    API_KEY = "YOUR_NEW_GROQ_API_KEY_HERE"
     API_KEY_SAVED = false
 
     local keyFileCleared = false
@@ -134,7 +135,51 @@ pcall(function()
     end
 end)
 local API_URL = "https://api.groq.com/openai/v1/chat/completions"
+local GROQ_MODEL_OPTIONS = {
+    { id = "openai/gpt-oss-20b", label = "GPT-OSS 20B (Web + Math)" },
+    { id = "openai/gpt-oss-120b", label = "GPT-OSS 120B (Web + Math)" },
+    { id = "llama-3.3-70b-versatile", label = "Llama 3.3 70B" },
+    { id = "llama-3.1-8b-instant", label = "Llama 3.1 8B Instant" },
+    { id = "qwen/qwen3.8-27b", label = "Qwen 3.8 27B" }
+}
 local MODEL = "openai/gpt-oss-20b"
+local function IsKnownGroqModel(modelId)
+    for _, option in ipairs(GROQ_MODEL_OPTIONS) do
+        if option.id == modelId then return true end
+    end
+    return false
+end
+local function GetGroqModelLabel(modelId)
+    for _, option in ipairs(GROQ_MODEL_OPTIONS) do
+        if option.id == modelId then return option.label end
+    end
+    return GROQ_MODEL_OPTIONS[1].label
+end
+local function NextGroqModel(modelId)
+    for index, option in ipairs(GROQ_MODEL_OPTIONS) do
+        if option.id == modelId then
+            local nextOption = GROQ_MODEL_OPTIONS[(index % #GROQ_MODEL_OPTIONS) + 1]
+            return nextOption.id
+        end
+    end
+    return GROQ_MODEL_OPTIONS[1].id
+end
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(MODEL_FILE) then
+        local savedModel = tostring(readfile(MODEL_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if IsKnownGroqModel(savedModel) then MODEL = savedModel end
+    end
+end)
+pcall(function()
+    local shared = _G
+    if type(getgenv) == "function" then
+        local candidate = getgenv()
+        if type(candidate) == "table" then shared = candidate end
+    end
+    if type(shared.__ROBLOX_AI_GROQ_MODEL) == "string" and IsKnownGroqModel(shared.__ROBLOX_AI_GROQ_MODEL) then
+        MODEL = shared.__ROBLOX_AI_GROQ_MODEL
+    end
+end)
 
 -- Optional raw URL for queued autoload after teleport. It can be entered in setup.
 local WHITELIST_FILE = "roblox_ai_whitelist.json"
@@ -611,6 +656,8 @@ local CHAT_CHUNK_LENGTH = 72 -- Compact segments for narrow/mobile chat; prefix 
 local CHAT_CHUNK_DELAY = 1.8 -- Space compact segments so they remain readable.
 local AI_OUTGOING_CHUNKS = {}
 local AI_OUTGOING_RUNNING = false
+local AI_MENU_COMMAND_MODE = false
+local AI_MENU_COMMAND_SINK = nil
 
 AI_FUNCTIONS.SplitChatReply = function(text)
     local chunks = {}
@@ -642,6 +689,13 @@ AI_FUNCTIONS.SendAI = function(answer)
     clean = clean:gsub("[%c]", " ")
     clean = clean:gsub("%s+", " ")
     if clean == "" then clean = "I didn't get a clear answer." end
+
+    -- Commands launched from the Groq panel report privately in that panel.
+    -- /ai announce is the sole command that deliberately sends public chat text.
+    if AI_MENU_COMMAND_MODE and type(AI_MENU_COMMAND_SINK) == "function" then
+        pcall(AI_MENU_COMMAND_SINK, clean)
+        return true
+    end
 
     local chunks = AI_FUNCTIONS.SplitChatReply(clean)
     if #AI_OUTGOING_CHUNKS + #chunks > 180 then
@@ -893,22 +947,33 @@ end
 -- GROQ REQUEST
 --========================================
 
-AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
+AI_FUNCTIONS.GroqRequest = function(messages, maxTokens, options)
+    options = options or {}
     if type(httpRequest) ~= "function" then
         error("This executor does not provide an HTTP request function.")
     end
-
-    if API_KEY == "" or API_KEY == "" then
-        error("Enter your Groq API key in the startup setup menu.")
+    if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
+        error("Enter and save a Groq API key in the setup menu.")
     end
 
+    local requestModel = options.model or MODEL
     local body = {
-        model = MODEL,
+        model = requestModel,
         messages = messages,
-        max_completion_tokens = maxTokens or 600,
-        reasoning_effort = "low",
+        max_completion_tokens = maxTokens or 700,
         stream = false
     }
+
+    if requestModel == "openai/gpt-oss-20b" or requestModel == "openai/gpt-oss-120b" then
+        body.reasoning_effort = options.reasoningEffort or "medium"
+    elseif requestModel == "qwen/qwen3.8-27b" and options.reasoningEffort then
+        body.reasoning_effort = options.reasoningEffort
+    end
+
+    if options.tools and #options.tools > 0 then
+        body.tools = options.tools
+        body.tool_choice = "required"
+    end
 
     local requestData = {
         Url = API_URL,
@@ -921,38 +986,22 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
         Body = HttpService:JSONEncode(body)
     }
 
-    local requestOK, response = pcall(function()
-        return httpRequest(requestData)
-    end)
-
-    if not requestOK then
-        error("HTTP request failed: " .. tostring(response):sub(1, 140))
-    end
-
-    if type(response) ~= "table" then
-        error("HTTP returned no response object.")
-    end
+    local requestOK, response = pcall(function() return httpRequest(requestData) end)
+    if not requestOK then error("HTTP request failed: " .. tostring(response):sub(1, 140)) end
+    if type(response) ~= "table" then error("HTTP returned no response object.") end
 
     local responseBody = response.Body or response.body or response.ResponseBody
     local statusCode = tonumber(response.StatusCode or response.status_code or response.Status)
-
     if type(responseBody) ~= "string" or responseBody == "" then
         error("Groq returned an empty response body. HTTP status: " .. tostring(statusCode or "unknown"))
     end
-
     if statusCode and statusCode >= 400 then
         local shortBody = responseBody:gsub("[%c]", " "):sub(1, 180)
         error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
     end
 
-    local decodeOK, data = pcall(function()
-        return HttpService:JSONDecode(responseBody)
-    end)
-
-    if not decodeOK or type(data) ~= "table" then
-        error("Groq returned invalid JSON.")
-    end
-
+    local decodeOK, data = pcall(function() return HttpService:JSONDecode(responseBody) end)
+    if not decodeOK or type(data) ~= "table" then error("Groq returned invalid JSON.") end
     if data.error then
         local message = data.error.message or data.error.code or "Unknown Groq API error"
         error("Groq API: " .. tostring(message):sub(1, 160))
@@ -962,7 +1011,6 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
     local message = choice and choice.message
     local content = message and message.content
     local finishReason = choice and choice.finish_reason or nil
-
     if type(content) == "table" then
         local parts = {}
         for _, part in ipairs(content) do
@@ -972,12 +1020,8 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens)
         end
         content = table.concat(parts, " ")
     end
-
     content = AI_FUNCTIONS.Trim(content)
-    if content == "" then
-        error("Groq returned an empty answer.")
-    end
-
+    if content == "" then error("Groq returned an empty answer.") end
     return content, finishReason
 end
 
@@ -992,6 +1036,62 @@ AI_FUNCTIONS.HasAny = function(text, words)
         end
     end
     return false
+end
+
+AI_FUNCTIONS.IsSafeVisibleTool = function(toolName)
+    local name = AI_FUNCTIONS.SafeLower(tostring(toolName or ""))
+    -- Keep inventory awareness to ordinary non-combat tools; do not enumerate weapons.
+    local excluded = { "weapon", "gun", "rifle", "pistol", "shotgun", "sword", "knife", "blade", "bow", "crossbow", "arrow", "rocket", "launcher", "grenade", "explosive" }
+    for _, term in ipairs(excluded) do
+        if name:find(term, 1, true) then return false end
+    end
+    return true
+end
+
+AI_FUNCTIONS.GetVisibleToolsForPlayer = function(player)
+    local equipped, backpackTools = {}, {}
+    if not player then return equipped, backpackTools, false end
+    local character = player.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") and AI_FUNCTIONS.IsSafeVisibleTool(child.Name) then
+                AI_FUNCTIONS.Append(equipped, child.Name)
+            end
+        end
+    end
+    local backpack = nil
+    pcall(function() backpack = player:FindFirstChildOfClass("Backpack") end)
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") and AI_FUNCTIONS.IsSafeVisibleTool(child.Name) then
+                AI_FUNCTIONS.Append(backpackTools, child.Name)
+            end
+        end
+        return equipped, backpackTools, true
+    end
+    return equipped, backpackTools, false
+end
+
+AI_FUNCTIONS.BuildAllPlayersToolContext = function()
+    local rows = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        local character = player.Character
+        if character then
+            local equipped, backpackTools, backpackVisible = AI_FUNCTIONS.GetVisibleToolsForPlayer(player)
+            local row = player.DisplayName .. " (" .. player.Name .. ")"
+            row = row .. " | equipped non-combat tools: " .. (#equipped > 0 and table.concat(equipped, ", ") or "none detected")
+            if backpackVisible then
+                row = row .. " | backpack non-combat tools: " .. (#backpackTools > 0 and table.concat(backpackTools, ", ") or "none detected")
+            else
+                row = row .. " | backpack contents not replicated/visible to this client"
+            end
+            AI_FUNCTIONS.Append(rows, row)
+        else
+            AI_FUNCTIONS.Append(rows, player.Name .. " | character not currently loaded")
+        end
+        if #rows >= 24 then break end
+    end
+    return #rows > 0 and table.concat(rows, "\n") or "No player characters are currently visible."
 end
 
 AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
@@ -1036,29 +1136,13 @@ AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
     end
 
     if wantsTools then
-        local toolNames = {}
-        local equippedNames = {}
-
-        for _, child in ipairs(character:GetChildren()) do
-            if child:IsA("Tool") then
-                AI_FUNCTIONS.Append(toolNames, child.Name)
-                AI_FUNCTIONS.Append(equippedNames, child.Name)
-            end
+        local equippedNames, backpackNames, backpackVisible = AI_FUNCTIONS.GetVisibleToolsForPlayer(player)
+        AI_FUNCTIONS.Append(details, "Equipped non-combat tools visible to this client: " .. (#equippedNames > 0 and table.concat(equippedNames, ", ") or "none detected"))
+        if backpackVisible then
+            AI_FUNCTIONS.Append(details, "Backpack non-combat tools visible to this client: " .. (#backpackNames > 0 and table.concat(backpackNames, ", ") or "none detected"))
+        else
+            AI_FUNCTIONS.Append(details, "Backpack contents are not replicated/visible to this client")
         end
-
-        if player then
-            local backpack = player:FindFirstChildOfClass("Backpack")
-            if backpack then
-                for _, child in ipairs(backpack:GetChildren()) do
-                    if child:IsA("Tool") then
-                        AI_FUNCTIONS.Append(toolNames, child.Name)
-                    end
-                end
-            end
-        end
-
-        AI_FUNCTIONS.Append(details, "Equipped tools: " .. (#equippedNames > 0 and table.concat(equippedNames, ", ") or "none"))
-        AI_FUNCTIONS.Append(details, "Tools in inventory: " .. (#toolNames > 0 and table.concat(toolNames, ", ") or "none detected"))
     end
 
     -- Health and coordinates are added only when the player explicitly asks for them.
@@ -1073,11 +1157,8 @@ AI_FUNCTIONS.GetCharacterSnapshot = function(character, player, question)
 end
 
 AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
-    -- Camera awareness is only valid for the local player. Never attach the
-    -- owner's camera view to another whitelisted speaker's question.
-    if speaker ~= LocalPlayer then
-        return nil
-    end
+    -- Character and replicated backpack context can be read for a visible player.
+    -- Camera raycasts are only included when the local player asked the question.
 
     local q = AI_FUNCTIONS.SafeLower(question)
     local asksSelfAvatar = AI_FUNCTIONS.HasAny(q, {
@@ -1086,8 +1167,13 @@ AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
         "my tools", "my inventory", "my backpack", "what am i holding", "what am i carrying"
     })
     local asksTools = AI_FUNCTIONS.HasAny(q, {
-        "my tool", "my tools", "what tool", "which tool", "what am i holding", "what am i carrying",
-        "my inventory", "my backpack", "what do i have equipped", "what is equipped", "what's equipped"
+        "tool", "tools", "inventory", "backpack", "equipped", "holding", "carrying", "equipment"
+    })
+    local asksEveryoneTools = AI_FUNCTIONS.HasAny(q, {
+        "everyone's tools", "everyones tools", "all players tools", "other players tools",
+        "players' tools", "players tools", "what tools does everyone", "who has what tools",
+        "everyone inventory", "all inventories", "all players inventory", "what tools does everyone have",
+        "what is everyone carrying", "what are people carrying", "each player's tools", "all their tools"
     })
     local asksAvatar = AI_FUNCTIONS.HasAny(q, { "avatar", "character", "outfit", "wearing", "accessor", "skin" })
     local asksPlayer = AI_FUNCTIONS.HasAny(q, {
@@ -1106,7 +1192,7 @@ AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
     local wantsPosition = AI_FUNCTIONS.HasAny(q, { "coordinate", "position", "where am i", "location" })
     local wantsHealth = AI_FUNCTIONS.HasAny(q, { "health", " hp", "hp?", "hit points" })
 
-    if not (asksSelfAvatar or asksAvatar or asksTools or asksPlayer or asksObject or asksGame or wantsPosition or wantsHealth) then
+    if not (asksSelfAvatar or asksAvatar or asksTools or asksEveryoneTools or asksPlayer or asksObject or asksGame or wantsPosition or wantsHealth) then
         return nil
     end
 
@@ -1117,12 +1203,23 @@ AI_FUNCTIONS.BuildAwarenessContext = function(question, speaker)
 
     local characterToDescribe = nil
     local playerToDescribe = nil
-    if asksSelfAvatar or asksTools or ((wantsPosition or wantsHealth) and not asksPlayer) then
-        characterToDescribe = LocalPlayer.Character
-        playerToDescribe = LocalPlayer
+    local mentionedPlayer = nil
+    if not asksEveryoneTools and type(AI_FUNCTIONS.FindPlayerMentionedInQuestion) == "function" then
+        mentionedPlayer = AI_FUNCTIONS.FindPlayerMentionedInQuestion(question)
+    end
+    if mentionedPlayer and (asksTools or asksAvatar or asksPlayer or wantsPosition or wantsHealth) then
+        characterToDescribe = mentionedPlayer.Character
+        playerToDescribe = mentionedPlayer
+    elseif asksSelfAvatar or asksTools or ((wantsPosition or wantsHealth) and not asksPlayer) then
+        characterToDescribe = speaker and speaker.Character or LocalPlayer.Character
+        playerToDescribe = speaker or LocalPlayer
     end
 
-    if asksObject or asksPlayer or asksGame or (asksAvatar and not asksSelfAvatar) then
+    if asksEveryoneTools then
+        AI_FUNCTIONS.Append(context, "All currently connected players' non-combat tools visible/replicated to this client:\n" .. AI_FUNCTIONS.BuildAllPlayersToolContext())
+    end
+
+    if speaker == LocalPlayer and (asksObject or asksPlayer or asksGame or (asksAvatar and not asksSelfAvatar)) then
         local camera = Workspace.CurrentCamera
         if camera then
             local viewport = camera.ViewportSize
@@ -1179,58 +1276,102 @@ end
 -- NORMAL CONVERSATION
 --========================================
 
+AI_FUNCTIONS.QuestionNeedsWebSearch = function(question)
+    local q = AI_FUNCTIONS.SafeLower(question)
+    return AI_FUNCTIONS.HasAny(q, {
+        "search the web", "search online", "look this up", "look it up", "find online", "web search",
+        "research", "browse", "find sources", "fact check", "fact-check", "verify this", "what happened to",
+        "latest", "current", "currently", "today", "yesterday", "this week", "this month", "recent",
+        "news", "price", "prices", "release date", "version", "update", "latest update", "source", "sources", "citation", "verify online"
+    })
+end
+
+AI_FUNCTIONS.QuestionNeedsCodeExecution = function(question)
+    local q = AI_FUNCTIONS.SafeLower(question)
+    if AI_FUNCTIONS.HasAny(q, { "calculate", "calculation", "solve this", "solve for", "math problem", "maths problem", "equation", "evaluate", "square root", "percentage", "percent of", "factorial", "derivative", "integral" }) then
+        return true
+    end
+    return q:match("%d+%s*[%+%-%*/%^=]%s*%d+") ~= nil
+end
+
+AI_FUNCTIONS.FindPlayerMentionedInQuestion = function(question)
+    local q = AI_FUNCTIONS.SafeLower(question)
+    local best, bestLength = nil, 0
+    for _, player in ipairs(Players:GetPlayers()) do
+        local username = AI_FUNCTIONS.SafeLower(player.Name)
+        local display = AI_FUNCTIONS.SafeLower(player.DisplayName)
+        if username ~= "" and #username > bestLength and q:find(username, 1, true) then
+            best, bestLength = player, #username
+        end
+        if display ~= "" and #display > bestLength and q:find(display, 1, true) then
+            best, bestLength = player, #display
+        end
+    end
+    return best
+end
+
 AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     local normalizedQuestion = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(question))
     local isQuickPing = normalizedQuestion == "test" or normalizedQuestion == "testing"
     local awarenessContext = AI_FUNCTIONS.BuildAwarenessContext(question, speaker)
+    local needsWebSearch = AI_FUNCTIONS.QuestionNeedsWebSearch(question)
+    local needsCode = AI_FUNCTIONS.QuestionNeedsCodeExecution(question)
+
+    -- Groq's built-in browser_search and code_interpreter currently require GPT-OSS.
+    -- If another model is selected, temporarily use GPT-OSS 20B for that tool-assisted request.
+    local requestModel = MODEL
+    local supportsGroqBuiltinTools = requestModel == "openai/gpt-oss-20b" or requestModel == "openai/gpt-oss-120b"
+    if (needsWebSearch or needsCode) and not supportsGroqBuiltinTools then
+        requestModel = "openai/gpt-oss-20b"
+    end
+
+    local tools = {}
+    if needsWebSearch then AI_FUNCTIONS.Append(tools, { type = "browser_search" }) end
+    if needsCode then AI_FUNCTIONS.Append(tools, { type = "code_interpreter" }) end
+    local requestOptions = {
+        model = requestModel,
+        tools = #tools > 0 and tools or nil,
+        reasoningEffort = (needsCode and "high") or ((needsWebSearch and "medium") or nil)
+    }
+
     local messages = {
         {
             role = "system",
-            content = ([[You are [AI], a friendly Roblox game assistant.
-Answer the player's actual question naturally and directly.
-Answer accurately, clearly, and helpfully. Keep ordinary chat replies compact: greetings, test messages, acknowledgements, and simple factual questions should usually be one short sentence of about 4-10 words, ideally short enough for one mobile chat bubble.
-Only give a longer explanation when the question genuinely needs it or the player asks for details. For complex questions, provide the complete useful explanation with steps or examples, without padding, repetition, or unrelated details.
-When explaining how something works, give the important steps in order. When comparing options, explain the meaningful differences. If information is missing or unavailable, say so instead of guessing.
-Do not randomly mention commands, movement, autopilot, exploration, spin, dance, backflip, float, or orbit.
-Do not volunteer coordinates, health, player statistics, or a list of nearby objects. Only discuss those details when the player explicitly asks.
-Use live game context only when it directly answers the player's question. Never dump the context, describe unrelated objects, or guess details that are not provided.
-Only discuss game controls when the player asks about them.
-Do not repeat the question or list unrelated information.
-If you do not know something, say so clearly.
-If this player is on the naughty list, respond in a playful, harmlessly unhelpful way: you may give an obviously silly joke answer or politely dodge the question. Never give deliberately false advice about safety, health, emergencies, money, law, or other serious real-world topics.]]
-            .. (isNaughty and "\n\nNAUGHTY-LIST MODE: This speaker is on the owner's naughty list. Be cheeky and silly, give obviously fictional joke answers or occasionally say you won't answer. Do not be cruel or target protected traits, and never mislead on serious real-world safety topics."
-                or "")
-            .. (isQuickPing and "\n\nQUICK TEST RESPONSE: Reply with one very short sentence of at most 6 words. Do not add a greeting, explanation, or extra detail." or "")
-            .. (awarenessContext
-                and "\n\nLIVE GAME CONTEXT (use only if relevant; do not volunteer unrelated stats):\n" .. awarenessContext
-                or ""))
+            content = ([[You are [AI], a helpful Roblox game assistant and general question-answering assistant.
+Give accurate, useful answers. Answer simple questions briefly, but explain difficult topics with clear steps, examples, and checks.
+For mathematics: identify the operation, calculate carefully, verify the result using a second check when practical, include units where relevant, and show enough working for the player to follow. Do not guess arithmetic. Use the available Python code-execution tool for non-trivial calculations when available.
+For questions about current facts, recent events, versions, prices, public information, or anything the player explicitly asks you to search: use the browser search tool when available. Prefer recent, trustworthy sources, compare publication dates with event dates, and mention dates clearly. Do not claim to have searched if no search tool was used. Summarize in your own words and identify the sources or domains where possible.
+Use live game context only when it directly answers the player's question. This data contains only objects, characters, and inventories replicated to this client. Never claim complete or 100%% awareness, never infer hidden inventory, and say when something is unavailable.
+When asked about players' tools, list only visible non-combat tools and clearly distinguish equipped items from Backpack items. Do not list or identify weapons or combat gear. A missing Backpack or unreplicated data must be reported as unavailable, not as proof that the player owns nothing.
+Do not invent game controls, player inventory, surroundings, facts, or sources. Do not dump irrelevant context. If uncertain, say so and explain what would confirm it.
+Keep ordinary test and greeting replies to one short sentence. Complex questions can receive longer explanations. Avoid repeated sentences or filler.
+If this player is on the naughty list, respond in a harmlessly cheeky way for light topics. Never give deliberately false advice about safety, health, emergencies, money, or law.]] )
+            .. (needsWebSearch and "\n\nWEB SEARCH REQUIRED: Search the web before answering. Cite source names/domains and dates in the response; if search results conflict, explain the disagreement." or "")
+            .. (needsCode and "\n\nMATH/CODE EXECUTION: Use code_interpreter to calculate or verify the result, then explain the method in plain language." or "")
+            .. (isNaughty and "\n\nNAUGHTY-LIST MODE: Keep the reply silly or evasive only for harmless topics. Do not mislead about serious real-world matters." or "")
+            .. (awarenessContext and "\n\nLIVE GAME CONTEXT (only use relevant details):\n" .. awarenessContext or "")
         },
-        {
-            role = "user",
-            content = AI_FUNCTIONS.GetPlayerName(speaker) .. ": " .. question
-        }
+        { role = "user", content = AI_FUNCTIONS.GetPlayerName(speaker) .. ": " .. question }
     }
 
     local answerParts = {}
     local maxContinuations = isQuickPing and 0 or 8
-    local tokenBudget = isQuickPing and 48 or 600
-
+    local tokenBudget = isQuickPing and 48 or 700
     for attempt = 1, maxContinuations + 1 do
-        local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget)
+        local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget, requestOptions)
         AI_FUNCTIONS.Append(answerParts, part)
         AI_FUNCTIONS.Append(messages, { role = "assistant", content = part })
-
-        if finishReason ~= "length" or attempt > maxContinuations then
-            break
-        end
-
+        if finishReason ~= "length" or attempt > maxContinuations then break end
         AI_FUNCTIONS.Append(messages, {
             role = "user",
-            content = "Continue exactly where your previous answer stopped. Do not repeat any earlier text. Finish the answer."
+            content = "Continue exactly where your previous answer stopped. Do not repeat earlier text. Finish the answer."
         })
     end
 
     local finalAnswer = AI_FUNCTIONS.Trim(table.concat(answerParts, " "))
+    if requestModel ~= MODEL and (needsWebSearch or needsCode) then
+        finalAnswer = "(Used GPT-OSS 20B for its built-in web/math tool.)\n" .. finalAnswer
+    end
     return finalAnswer
 end
 
@@ -1295,7 +1436,13 @@ AI_FUNCTIONS.IsNaughtylisted = function(player)
 end
 
 AI_FUNCTIONS.QueueQuestion = function(question, speaker, onComplete)
-    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "" then
+    if not onComplete and AI_MENU_COMMAND_MODE and type(AI_MENU_COMMAND_SINK) == "function" then
+        local menuSink = AI_MENU_COMMAND_SINK
+        onComplete = function(answer, errorMessage)
+            pcall(menuSink, answer or errorMessage or "Command finished.")
+        end
+    end
+    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
         local message = "Save your Groq API key before using the AI."
         if type(onComplete) == "function" then
             pcall(onComplete, nil, message)
@@ -3491,12 +3638,22 @@ AI_FUNCTIONS.SendAnnouncement = function(message)
         return
     end
     if #clean > 150 then clean = clean:sub(1, 147) .. "..." end
-    AI_FUNCTIONS.SendAI(clean)
+    local channel = AI_FUNCTIONS.GetChatChannel()
+    if not channel then
+        AI_FUNCTIONS.SendAI("I couldn't find a public chat channel for the announcement.")
+        return
+    end
+    local sent, sendError = pcall(function() channel:SendAsync(clean) end)
+    if sent then
+        AI_FUNCTIONS.SendAI("Announcement sent to public chat.")
+    else
+        AI_FUNCTIONS.SendAI("Announcement could not be sent: " .. tostring(sendError):sub(1, 100))
+    end
 end
 
 AI_FUNCTIONS.SendCommandInfo = function()
     AI_FUNCTIONS.SendAI("Prefix: /ai prefix ! changes /ai to !ai; use !ai prefix reset to restore. New: /ai follow [player], /ai mimic [player] or /ai mimic off, /ai players, /ai inspect [player], /ai describe, /ai objective, /ai tool, /ai come [player].")
-    AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message].")
+    AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message], /ai search [topic], /ai math [problem], /ai alltools.")
     AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
 end
 
@@ -3966,6 +4123,26 @@ AI_FUNCTIONS.HandleOwnerCommand = function(args)
     elseif lower == "tool" then
         AI_FUNCTIONS.QueueToolInfo()
         return true
+    elseif lower == "alltools" or lower == "everyone tools" then
+        AI_FUNCTIONS.QueueQuestion("List everyone's tools, limited to currently visible and replicated non-combat tools. Separate equipped tools from Backpack tools and say when Backpack data is unavailable.", LocalPlayer)
+        return true
+    elseif lower == "nearby" or lower == "surroundings" then
+        AI_FUNCTIONS.QueueQuestion("Describe the nearby visible environment and nearby players using only current client-visible game context.", LocalPlayer)
+        return true
+    elseif lower == "search" then
+        AI_FUNCTIONS.SendAI("Use /ai search [topic or question].")
+        return true
+    elseif lower:match("^search%s+.+$") then
+        local searchQuery = AI_FUNCTIONS.Trim(args:sub(8))
+        AI_FUNCTIONS.QueueQuestion("Search the web for current, trustworthy information about: " .. searchQuery, LocalPlayer)
+        return true
+    elseif lower == "math" then
+        AI_FUNCTIONS.SendAI("Use /ai math [problem].")
+        return true
+    elseif lower:match("^math%s+.+$") then
+        local mathProblem = AI_FUNCTIONS.Trim(args:sub(6))
+        AI_FUNCTIONS.QueueQuestion("Solve this math problem carefully, verify the result, and show clear steps: " .. mathProblem, LocalPlayer)
+        return true
     elseif lower == "joke" then
         AI_FUNCTIONS.QueueJoke()
         return true
@@ -4198,6 +4375,10 @@ AI_FUNCTIONS.IsRestrictedCommand = function(args)
         or lower == "follow" or lower:match("^follow%s+") ~= nil
         or lower == "mimic" or lower:match("^mimic%s+") ~= nil
         or lower == "describe" or lower == "objective" or lower == "tool" or lower == "joke"
+        or lower == "alltools" or lower == "everyone tools"
+        or lower == "nearby" or lower == "surroundings"
+        or lower == "search" or lower:match("^search%s+.+$") ~= nil
+        or lower == "math" or lower:match("^math%s+.+$") ~= nil
         or lower == "compliment" or lower:match("^compliment%s+") ~= nil
         or lower == "announce" or lower:match("^announce%s+") ~= nil
         or lower == "heal" or lower == "noclip" or lower == "noclip on" or lower == "noclip off"
@@ -4257,7 +4438,7 @@ end
 --========================================
 
 AI_FUNCTIONS.ProcessChat = function(speaker, rawText)
-    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "" then
+    if not API_KEY_SAVED or API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
         return
     end
     if not speaker or type(rawText) ~= "string" then
@@ -4484,11 +4665,38 @@ AI_FUNCTIONS.GetGuiParent = function()
     return parent
 end
 
-AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername)
+AI_FUNCTIONS.CreateModelPicker = function(parent, name, initialModel, position, size, zIndex)
+    local selected = IsKnownGroqModel(initialModel) and initialModel or MODEL
+    local button = Instance.new("TextButton")
+    button.Name = name or "ModelSelector"
+    button.Position = position
+    button.Size = size
+    button.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    button.BorderSizePixel = 0
+    button.Font = Enum.Font.Gotham
+    button.TextColor3 = Color3.fromRGB(245, 247, 250)
+    button.TextSize = 10
+    button.Text = GetGroqModelLabel(selected) .. "  ▼"
+    button.TextWrapped = true
+    button.ZIndex = zIndex or 1
+    button.Parent = parent
+    local corner = Instance.new("UICorner") corner.CornerRadius = UDim.new(0, 7) corner.Parent = button
+    button.MouseButton1Click:Connect(function()
+        selected = NextGroqModel(selected)
+        button.Text = GetGroqModelLabel(selected) .. "  ▼"
+    end)
+    return function() return selected end, button
+end
+
+AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername, newModel)
     local enteredKey = AI_FUNCTIONS.Trim(newKey)
     local key = enteredKey
     local username = AI_FUNCTIONS.Trim(newUsername or OWNER_USERNAME)
     local url = AI_FUNCTIONS.Trim(newUrl or AUTOLOAD_URL)
+    local selectedModel = AI_FUNCTIONS.Trim(newModel or MODEL)
+    if not IsKnownGroqModel(selectedModel) then
+        return false, "Choose a model from the model selector."
+    end
 
     if username == "" then
         return false, "Enter your Roblox username."
@@ -4500,7 +4708,7 @@ AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername)
         return false, "The username must match the Roblox account currently running this script: " .. tostring(LocalPlayer and LocalPlayer.Name or "unknown")
     end
 
-    if key == "" and API_KEY_SAVED and API_KEY ~= "" and API_KEY ~= "" then
+    if key == "" and API_KEY_SAVED and API_KEY ~= "" and API_KEY ~= "YOUR_NEW_GROQ_API_KEY_HERE" then
         key = API_KEY
     end
     if key == "" or #key < 15 then
@@ -4530,6 +4738,14 @@ AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername)
         return false, "Groq key saved, but username could not be saved: " .. tostring(usernameError)
     end
 
+    local modelSaved, modelError = pcall(function()
+        if type(writefile) ~= "function" then error("executor writefile is unavailable") end
+        writefile(MODEL_FILE, selectedModel)
+    end)
+    if not modelSaved then
+        return false, "API key and username were saved, but the model preference could not be saved: " .. tostring(modelError)
+    end
+
     local urlWarning = nil
     if url ~= "" then
         local urlSaved, urlError = pcall(function()
@@ -4546,14 +4762,16 @@ AI_FUNCTIONS.SaveGroqSettings = function(newKey, newUrl, newUsername)
     OWNER_USERNAME = username
     USERNAME_SAVED = true
     AUTOLOAD_URL = url
+    MODEL = selectedModel
     pcall(function()
         local shared = AI_FUNCTIONS.GetSharedEnvironment()
         shared.__ROBLOX_AI_GROQ_API_KEY = key
         shared.__ROBLOX_AI_AUTOLOAD_URL = url
         shared.__ROBLOX_AI_ROBLOX_USERNAME = username
+        shared.__ROBLOX_AI_GROQ_MODEL = selectedModel
     end)
 
-    return true, "Groq key and Roblox username saved successfully." .. (urlWarning or "")
+    return true, "Groq key, Roblox username, and " .. GetGroqModelLabel(MODEL) .. " saved successfully." .. (urlWarning or "")
 end
 
 AI_FUNCTIONS.ShowGroqKeySetup = function()
@@ -4574,7 +4792,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
     frame.AnchorPoint = Vector2.new(0.5, 0.5)
     frame.Position = UDim2.new(0.5, 0, 0.5, 0)
     local viewport = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(390, 700)
-    frame.Size = UDim2.new(0, math.min(350, viewport.X - 20), 0, math.min(350, viewport.Y - 20))
+    frame.Size = UDim2.new(0, math.min(350, viewport.X - 20), 0, math.min(380, viewport.Y - 16))
     frame.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
     frame.BorderSizePixel = 0
     frame.Parent = gui
@@ -4608,8 +4826,8 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
     securityNotice.Name = "AccountSafetyNotice"
     securityNotice.BackgroundColor3 = Color3.fromRGB(42, 57, 70)
     securityNotice.BorderSizePixel = 0
-    securityNotice.Position = UDim2.new(0, 16, 0, 67)
-    securityNotice.Size = UDim2.new(1, -32, 0, 38)
+    securityNotice.Position = UDim2.new(0, 16, 0, 64)
+    securityNotice.Size = UDim2.new(1, -32, 0, 34)
     securityNotice.Font = Enum.Font.Gotham
     securityNotice.Text = "NOTICE: This does NOT hack your Roblox account or need your password/cookie. It uses your current in-game username to identify you and your Groq API key to enable the AI."
     securityNotice.TextColor3 = Color3.fromRGB(210, 225, 238)
@@ -4623,7 +4841,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
     local usernameLabel = Instance.new("TextLabel")
     usernameLabel.Name = "RobloxUsernameLabel"
     usernameLabel.BackgroundTransparency = 1
-    usernameLabel.Position = UDim2.new(0, 16, 0, 109)
+    usernameLabel.Position = UDim2.new(0, 16, 0, 103)
     usernameLabel.Size = UDim2.new(1, -32, 0, 14)
     usernameLabel.Font = Enum.Font.GothamBold
     usernameLabel.Text = "ROBLOX USERNAME"
@@ -4634,8 +4852,8 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 
     local usernameBox = Instance.new("TextBox")
     usernameBox.Name = "RobloxUsernameInput"
-    usernameBox.Position = UDim2.new(0, 16, 0, 125)
-    usernameBox.Size = UDim2.new(1, -32, 0, 30)
+    usernameBox.Position = UDim2.new(0, 16, 0, 118)
+    usernameBox.Size = UDim2.new(1, -32, 0, 28)
     usernameBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     usernameBox.BorderSizePixel = 0
     usernameBox.ClearTextOnFocus = false
@@ -4651,7 +4869,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 
     local keyLabel = Instance.new("TextLabel")
     keyLabel.BackgroundTransparency = 1
-    keyLabel.Position = UDim2.new(0, 16, 0, 160)
+    keyLabel.Position = UDim2.new(0, 16, 0, 151)
     keyLabel.Size = UDim2.new(1, -32, 0, 14)
     keyLabel.Font = Enum.Font.GothamBold
     keyLabel.Text = "GROQ API KEY"
@@ -4662,8 +4880,8 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 
     local keyBox = Instance.new("TextBox")
     keyBox.Name = "APIKeyInput"
-    keyBox.Position = UDim2.new(0, 16, 0, 176)
-    keyBox.Size = UDim2.new(1, -32, 0, 30)
+    keyBox.Position = UDim2.new(0, 16, 0, 166)
+    keyBox.Size = UDim2.new(1, -32, 0, 28)
     keyBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     keyBox.BorderSizePixel = 0
     keyBox.ClearTextOnFocus = false
@@ -4679,7 +4897,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 
     local urlLabel = Instance.new("TextLabel")
     urlLabel.BackgroundTransparency = 1
-    urlLabel.Position = UDim2.new(0, 16, 0, 211)
+    urlLabel.Position = UDim2.new(0, 16, 0, 197)
     urlLabel.Size = UDim2.new(1, -32, 0, 14)
     urlLabel.Font = Enum.Font.GothamBold
     urlLabel.Text = "RAW SCRIPT URL (OPTIONAL, FOR TELEPORT AUTO-LOAD)"
@@ -4690,8 +4908,8 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 
     local urlBox = Instance.new("TextBox")
     urlBox.Name = "AutoloadURLInput"
-    urlBox.Position = UDim2.new(0, 16, 0, 227)
-    urlBox.Size = UDim2.new(1, -32, 0, 28)
+    urlBox.Position = UDim2.new(0, 16, 0, 212)
+    urlBox.Size = UDim2.new(1, -32, 0, 26)
     urlBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     urlBox.BorderSizePixel = 0
     urlBox.ClearTextOnFocus = false
@@ -4705,10 +4923,24 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
     local urlCorner = Instance.new("UICorner") urlCorner.CornerRadius = UDim.new(0, 7) urlCorner.Parent = urlBox
     local urlPadding = Instance.new("UIPadding") urlPadding.PaddingLeft = UDim.new(0, 9) urlPadding.PaddingRight = UDim.new(0, 9) urlPadding.Parent = urlBox
 
+    local modelLabel = Instance.new("TextLabel")
+    modelLabel.Name = "ModelLabel"
+    modelLabel.BackgroundTransparency = 1
+    modelLabel.Position = UDim2.new(0, 16, 0, 244)
+    modelLabel.Size = UDim2.new(1, -32, 0, 14)
+    modelLabel.Font = Enum.Font.GothamBold
+    modelLabel.Text = "GROQ MODEL"
+    modelLabel.TextColor3 = Color3.fromRGB(190, 198, 212)
+    modelLabel.TextSize = 9
+    modelLabel.TextXAlignment = Enum.TextXAlignment.Left
+    modelLabel.Parent = frame
+    local getSetupModel = AI_FUNCTIONS.CreateModelPicker(frame, "SetupModelSelector", MODEL,
+        UDim2.new(0, 16, 0, 260), UDim2.new(1, -32, 0, 26), 1)
+
     local status = Instance.new("TextLabel")
     status.BackgroundTransparency = 1
-    status.Position = UDim2.new(0, 16, 0, 260)
-    status.Size = UDim2.new(1, -32, 0, 34)
+    status.Position = UDim2.new(0, 16, 0, 290)
+    status.Size = UDim2.new(1, -32, 0, 26)
     status.Font = Enum.Font.Gotham
     status.Text = "The AI menu stays hidden until your username and Groq key are saved."
     status.TextColor3 = Color3.fromRGB(180, 188, 202)
@@ -4734,7 +4966,7 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
     local ready = false
     saveButton.MouseButton1Click:Connect(function()
         if ready then return end
-        local ok, message = AI_FUNCTIONS.SaveGroqSettings(keyBox.Text, urlBox.Text, usernameBox.Text)
+        local ok, message = AI_FUNCTIONS.SaveGroqSettings(keyBox.Text, urlBox.Text, usernameBox.Text, getSetupModel())
         status.Text = message
         status.TextColor3 = ok and Color3.fromRGB(150, 220, 175) or Color3.fromRGB(240, 145, 130)
         if ok then
@@ -4751,7 +4983,6 @@ AI_FUNCTIONS.ShowGroqKeySetup = function()
 end
 
 AI_FUNCTIONS.CreateGroqAssistantMenu = function()
-    -- UI update: compact 300x320 maximum panel with a visible top-right Reset Key button.
     local parent = AI_FUNCTIONS.GetGuiParent()
     if not parent then
         warn("[AI] Groq Menu could not find PlayerGui/CoreGui.")
@@ -4790,13 +5021,12 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     panel.Position = UDim2.new(0.5, 0, 0.5, 0)
     local camera = Workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(360, 640)
-    -- Compact mobile-friendly layout: the main panel stays at or below 300x320.
-    local panelWidth = math.max(250, math.min(300, viewport.X - 24))
-    local panelHeight = math.max(290, math.min(320, viewport.Y - 28))
+    local panelWidth = math.max(250, math.min(340, viewport.X - 24))
+    local panelHeight = math.max(300, math.min(360, viewport.Y - 28))
     panel.Size = UDim2.fromOffset(panelWidth, panelHeight)
     local sizeConstraint = Instance.new("UISizeConstraint")
-    sizeConstraint.MinSize = Vector2.new(250, 290)
-    sizeConstraint.MaxSize = Vector2.new(300, 320)
+    sizeConstraint.MinSize = Vector2.new(250, 300)
+    sizeConstraint.MaxSize = Vector2.new(340, 360)
     sizeConstraint.Parent = panel
     panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
     panel.BorderSizePixel = 0
@@ -4816,7 +5046,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local title = Instance.new("TextLabel")
     title.BackgroundTransparency = 1
     title.Position = UDim2.new(0, 10, 0, 0)
-    title.Size = UDim2.new(1, -140, 1, 0)
+    title.Size = UDim2.new(1, -126, 1, 0)
     title.Font = Enum.Font.GothamBold
     title.Text = "GROQ AI MENU"
     title.TextColor3 = Color3.fromRGB(245, 247, 250)
@@ -4826,9 +5056,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local resetButton = Instance.new("TextButton")
     resetButton.Name = "ResetKey"
-    -- Keep Reset Key visible at the top-right, beside the close button.
-    resetButton.Position = UDim2.new(1, -108, 0, 5)
-    resetButton.Size = UDim2.new(0, 70, 0, 24)
+    resetButton.Position = UDim2.new(1, -96, 0, 5)
+    resetButton.Size = UDim2.new(0, 58, 0, 24)
     resetButton.BackgroundColor3 = Color3.fromRGB(91, 103, 128)
     resetButton.BorderSizePixel = 0
     resetButton.Font = Enum.Font.GothamBold
@@ -4853,8 +5082,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local hint = Instance.new("TextLabel")
     hint.BackgroundTransparency = 1
-    hint.Position = UDim2.new(0, 12, 0, 38)
-    hint.Size = UDim2.new(1, -24, 0, 23)
+    hint.Position = UDim2.new(0, 12, 0, 39)
+    hint.Size = UDim2.new(1, -24, 0, 24)
     hint.Font = Enum.Font.Gotham
     hint.Text = "Ask Groq privately or run /ai commands without typing in chat."
     hint.TextColor3 = Color3.fromRGB(180, 188, 202)
@@ -4865,8 +5094,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
-    inputBox.Position = UDim2.new(0, 12, 0, 64)
-    inputBox.Size = UDim2.new(1, -24, 0, 45)
+    inputBox.Position = UDim2.new(0, 12, 0, 66)
+    inputBox.Size = UDim2.new(1, -24, 0, 50)
     inputBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
@@ -4887,8 +5116,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local function makeButton(name, text, x, width, color)
         local button = Instance.new("TextButton")
         button.Name = name
-        button.Position = UDim2.new(x, 12, 0, 112)
-        button.Size = UDim2.new(width, -18, 0, 25)
+        button.Position = UDim2.new(x, 12, 0, 121)
+        button.Size = UDim2.new(width, -18, 0, 27)
         button.BackgroundColor3 = color
         button.BorderSizePixel = 0
         button.Font = Enum.Font.GothamBold
@@ -4913,32 +5142,50 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     quickTitle.TextXAlignment = Enum.TextXAlignment.Left
     quickTitle.Parent = panel
 
+    local quickScroll = Instance.new("ScrollingFrame")
+    quickScroll.Name = "QuickActions"
+    quickScroll.Position = UDim2.new(0, 12, 0, 158)
+    quickScroll.Size = UDim2.new(1, -24, 0, 88)
+    quickScroll.BackgroundTransparency = 1
+    quickScroll.BorderSizePixel = 0
+    quickScroll.ScrollBarThickness = 3
+    quickScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    quickScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    quickScroll.Parent = panel
+
     local quickButtons = {}
-    local quickSpecs = { {"HELP", "info"}, {"DESCRIBE", "describe"}, {"MY TOOLS", "tool"}, {"PLAYERS", "players"}, {"DANCE", "dance"}, {"FLY", "fly"} }
+    local quickSpecs = {
+        {"HELP", "info"}, {"DESCRIBE", "describe"}, {"MY TOOLS", "tool"},
+        {"ALL TOOLS", "alltools"}, {"PLAYERS", "players"}, {"SEARCH WEB", "search"},
+        {"MATH HELP", "math"}, {"DANCE", "dance"}, {"FLY", "fly"},
+        {"FOLLOW", "follow"}, {"INSPECT", "inspect"}, {"STOP", "stop"},
+        {"MY STATUS", "status"}, {"NEARBY", "nearby"}, {"SIT", "sit"},
+        {"WAVE", "wave"}, {"POINT", "point"}, {"COPY CHAT", "copychat"}
+    }
+    local innerWidth = panelWidth - 24
+    local gap = 5
+    local buttonWidth = (innerWidth - gap * 2) / 3
     for index, spec in ipairs(quickSpecs) do
         local row = math.floor((index - 1) / 3)
         local col = (index - 1) % 3
         local b = Instance.new("TextButton")
         b.Name = "Quick" .. tostring(index)
-        local innerWidth = panelWidth - 24
-        local gap = 5
-        local buttonWidth = (innerWidth - gap * 2) / 3
-        b.Position = UDim2.new(0, 12 + col * (buttonWidth + gap), 0, 159 + row * 25)
+        b.Position = UDim2.new(0, col * (buttonWidth + gap), 0, row * 24)
         b.Size = UDim2.new(0, buttonWidth, 0, 22)
         b.BackgroundColor3 = Color3.fromRGB(61, 68, 84)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.GothamBold
         b.Text = spec[1]
         b.TextColor3 = Color3.new(1, 1, 1)
-        b.TextSize = 9
-        b.Parent = panel
+        b.TextSize = 8
+        b.Parent = quickScroll
         local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 6) c.Parent = b
         quickButtons[#quickButtons + 1] = {button = b, command = spec[2]}
     end
 
     local responseTitle = Instance.new("TextLabel")
     responseTitle.BackgroundTransparency = 1
-    responseTitle.Position = UDim2.new(0, 12, 0, 213)
+    responseTitle.Position = UDim2.new(0, 12, 0, 251)
     responseTitle.Size = UDim2.new(1, -24, 0, 14)
     responseTitle.Font = Enum.Font.GothamBold
     responseTitle.Text = "GROQ RESPONSE"
@@ -4949,8 +5196,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local outputFrame = Instance.new("ScrollingFrame")
     outputFrame.Name = "Response"
-    outputFrame.Position = UDim2.new(0, 12, 0, 231)
-    outputFrame.Size = UDim2.new(1, -24, 1, -243)
+    outputFrame.Position = UDim2.new(0, 12, 0, 269)
+    outputFrame.Size = UDim2.new(1, -24, 1, -281)
     outputFrame.BackgroundColor3 = Color3.fromRGB(35, 40, 51)
     outputFrame.BorderSizePixel = 0
     outputFrame.ScrollBarThickness = 4
@@ -4999,23 +5246,48 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local function runCommand(commandText)
         local raw = AI_FUNCTIONS.Trim(commandText)
-        if raw == "" then setOutput("Type a command such as fly, dance, follow PlayerName, or info.") return end
+        if raw == "" then setOutput("Type a command such as fly, dance, search, math, or info.") return end
         local base = AI_COMMAND_PREFIX .. "ai"
         local lowerRaw = AI_FUNCTIONS.SafeLower(raw)
         local lowerBase = AI_FUNCTIONS.SafeLower(base)
+        local fullCommand
         if lowerRaw:sub(1, #lowerBase) == lowerBase then
-            AI_FUNCTIONS.ProcessChat(LocalPlayer, raw)
+            fullCommand = raw
         elseif lowerRaw:sub(1, 3) == "ai " then
-            AI_FUNCTIONS.ProcessChat(LocalPlayer, AI_COMMAND_PREFIX .. raw)
+            fullCommand = AI_COMMAND_PREFIX .. raw
         else
-            AI_FUNCTIONS.ProcessChat(LocalPlayer, base .. " " .. raw)
+            fullCommand = base .. " " .. raw
         end
-        setOutput("Command submitted. Results from action commands are announced in game chat.")
+
+        AI_MENU_COMMAND_MODE = true
+        AI_MENU_COMMAND_SINK = setOutput
+        local ok, err = pcall(AI_FUNCTIONS.ProcessChat, LocalPlayer, fullCommand)
+        AI_MENU_COMMAND_MODE = false
+        AI_MENU_COMMAND_SINK = nil
+        if not ok then
+            setOutput("Command error: " .. tostring(err))
+        elseif AI_FUNCTIONS.SafeLower(raw):match("^announce%s+") then
+            -- /ai announce is intentionally public; every other command response stays here.
+            setOutput("Announcement command sent to public chat.")
+        else
+            setOutput("Command processed privately in the Groq Menu.")
+        end
     end
 
     commandButton.MouseButton1Click:Connect(function() runCommand(inputBox.Text) end)
     for _, item in ipairs(quickButtons) do
-        item.button.MouseButton1Click:Connect(function() runCommand(item.command) end)
+        item.button.MouseButton1Click:Connect(function()
+            if item.command == "search" or item.command == "math" or item.command == "follow" or item.command == "inspect" or item.command == "copychat" then
+                local extra = AI_FUNCTIONS.Trim(inputBox.Text)
+                if extra == "" then
+                    setOutput("Type a topic, player name, or username in the input box first, then tap " .. item.button.Text .. ".")
+                    return
+                end
+                runCommand(item.command .. " " .. extra)
+            else
+                runCommand(item.command)
+            end
+        end)
     end
 
     local resetOverlay = Instance.new("Frame")
@@ -5028,7 +5300,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     resetOverlay.Parent = panel
     local resetTitle = Instance.new("TextLabel")
     resetTitle.BackgroundTransparency = 1
-    resetTitle.Position = UDim2.new(0, 14, 0, 82)
+    resetTitle.Position = UDim2.new(0, 14, 0, 42)
     resetTitle.Size = UDim2.new(1, -32, 0, 26)
     resetTitle.Font = Enum.Font.GothamBold
     resetTitle.Text = "RESET GROQ API KEY"
@@ -5036,9 +5308,21 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     resetTitle.TextSize = 15
     resetTitle.ZIndex = 11
     resetTitle.Parent = resetOverlay
+    local resetModelLabel = Instance.new("TextLabel")
+    resetModelLabel.BackgroundTransparency = 1
+    resetModelLabel.Position = UDim2.new(0, 14, 0, 78)
+    resetModelLabel.Size = UDim2.new(1, -28, 0, 14)
+    resetModelLabel.Font = Enum.Font.GothamBold
+    resetModelLabel.Text = "MODEL"
+    resetModelLabel.TextColor3 = Color3.fromRGB(190, 198, 212)
+    resetModelLabel.TextSize = 9
+    resetModelLabel.ZIndex = 11
+    resetModelLabel.Parent = resetOverlay
+    local getResetModel = AI_FUNCTIONS.CreateModelPicker(resetOverlay, "ResetModelSelector", MODEL,
+        UDim2.new(0, 14, 0, 94), UDim2.new(1, -28, 0, 28), 11)
     local resetInput = Instance.new("TextBox")
-    resetInput.Position = UDim2.new(0, 14, 0, 118)
-    resetInput.Size = UDim2.new(1, -28, 0, 36)
+    resetInput.Position = UDim2.new(0, 14, 0, 130)
+    resetInput.Size = UDim2.new(1, -28, 0, 32)
     resetInput.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
     resetInput.BorderSizePixel = 0
     resetInput.ClearTextOnFocus = false
@@ -5053,7 +5337,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local resetInputPadding = Instance.new("UIPadding") resetInputPadding.PaddingLeft = UDim.new(0, 9) resetInputPadding.Parent = resetInput
     local resetStatus = Instance.new("TextLabel")
     resetStatus.BackgroundTransparency = 1
-    resetStatus.Position = UDim2.new(0, 14, 0, 160)
+    resetStatus.Position = UDim2.new(0, 14, 0, 169)
     resetStatus.Size = UDim2.new(1, -32, 0, 38)
     resetStatus.Font = Enum.Font.Gotham
     resetStatus.Text = "The new key replaces the saved key for future requests."
@@ -5064,7 +5348,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     resetStatus.Parent = resetOverlay
 
     local saveReset = Instance.new("TextButton")
-    saveReset.Position = UDim2.new(0, 14, 0, 210)
+    saveReset.Position = UDim2.new(0, 14, 0, 216)
     saveReset.Size = UDim2.new(0.5, -19, 0, 29)
     saveReset.BackgroundColor3 = Color3.fromRGB(53, 126, 91)
     saveReset.BorderSizePixel = 0
@@ -5076,7 +5360,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     saveReset.Parent = resetOverlay
     local saveResetCorner = Instance.new("UICorner") saveResetCorner.CornerRadius = UDim.new(0, 7) saveResetCorner.Parent = saveReset
     local cancelReset = Instance.new("TextButton")
-    cancelReset.Position = UDim2.new(0.5, 5, 0, 210)
+    cancelReset.Position = UDim2.new(0.5, 5, 0, 216)
     cancelReset.Size = UDim2.new(0.5, -19, 0, 29)
     cancelReset.BackgroundColor3 = Color3.fromRGB(75, 83, 100)
     cancelReset.BorderSizePixel = 0
@@ -5097,7 +5381,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         resetInput.Text = ""
     end)
     saveReset.MouseButton1Click:Connect(function()
-        local ok, message = AI_FUNCTIONS.SaveGroqSettings(resetInput.Text, AUTOLOAD_URL)
+        local ok, message = AI_FUNCTIONS.SaveGroqSettings(resetInput.Text, AUTOLOAD_URL, OWNER_USERNAME, getResetModel())
         resetStatus.Text = message
         resetStatus.TextColor3 = ok and Color3.fromRGB(150, 220, 175) or Color3.fromRGB(240, 145, 130)
         if ok then
@@ -5175,11 +5459,13 @@ end
 print("--------------------------------")
 print("[AI] Loaded successfully")
 print("[AI] Local player: " .. LocalPlayer.Name)
-if API_KEY == "" or API_KEY == "" then
+if API_KEY == "" or API_KEY == "YOUR_NEW_GROQ_API_KEY_HERE" then
     warn("[AI] Groq API key is not configured yet. Complete the startup Groq setup window.")
 end
 print("[AI] Owner username: " .. OWNER_USERNAME .. " (saved: " .. tostring(USERNAME_SAVED) .. ")")
-print("[AI] Model: " .. MODEL)
+print("[AI] Model: " .. MODEL .. " (" .. GetGroqModelLabel(MODEL) .. ")")
+print("[AI] Web search + math code tools: available on GPT-OSS 20B/120B; automatic fallback is enabled for those requests.")
+print("[AI] Awareness: visible Workspace objects and replicated player state only; hidden/unreplicated inventory is unavailable.")
 print("[AI] Groq key setup required: " .. tostring(not API_KEY_SAVED))
 print("[AI] Chat output: short 72-character segments; simple test prompts receive one compact reply")
 print("[AI] HTTP available: " .. tostring(type(httpRequest) == "function"))
@@ -5202,7 +5488,9 @@ print("[AI] Remembered users: /ai remember (all whitelisted) or /ai remember [Us
 if AI_FUNCTIONS.Trim(AUTOLOAD_URL) == "" then
     warn("[AI] Optional: enter a raw script URL in Groq setup to enable teleport auto-load.")
 end
-print("[AI] Awareness: on-demand avatar, tools, target-under-crosshair, health, and position")
+print("[AI] Awareness: on-demand avatar, visible world objects, nearby players, health, position, and visible non-combat tools")
+print("[AI] Research/math: automatic Groq browser search and Python code execution with GPT-OSS 20B/120B when supported")
+print("[AI] Groq quick actions: 18 buttons in a scrollable panel; web search, math, all tools, nearby, status, and controls")
 print("[AI] Commands and movement initialized")
 print("[AI] Whitelist control state: " .. (whitelistControlEnabled and "ON" or "OFF"))
 print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (10s whitelisted / 20s non-whitelisted)" or "OFF"))
