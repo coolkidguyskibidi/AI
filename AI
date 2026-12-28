@@ -193,6 +193,8 @@ local RunService = game:GetService("RunService")
 local ContentProvider = game:GetService("ContentProvider")
 local UserInputService = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
+local Stats = game:GetService("Stats")
 
 local LocalPlayer = Players.LocalPlayer
 local OWNER_USERNAME = LocalPlayer and LocalPlayer.Name or ""
@@ -658,6 +660,14 @@ local AI_OUTGOING_CHUNKS = {}
 local AI_OUTGOING_RUNNING = false
 local AI_MENU_COMMAND_MODE = false
 local AI_MENU_COMMAND_SINK = nil
+local activeGroqPanel = nil
+local activeGroqLauncher = nil
+local activeGroqResetOverlay = nil
+local activeGroqSetOutput = nil
+local fullbrightActive = false
+local fullbrightOriginal = nil
+local requestedCommandTimers = {}
+local userNotes = {}
 
 AI_FUNCTIONS.SplitChatReply = function(text)
     local chunks = {}
@@ -3844,7 +3854,8 @@ end
 AI_FUNCTIONS.SendCommandInfo = function()
     AI_FUNCTIONS.SendAI("Prefix: /ai prefix ! changes /ai to !ai; use !ai prefix reset to restore. New: /ai follow [player], /ai mimic [player] or /ai mimic off, /ai players, /ai inspect [player], /ai describe, /ai objective, /ai tool, /ai come [player].")
     AI_FUNCTIONS.SendAI("Also: /ai sit, /ai stand, /ai crouch on/off, /ai wave, /ai point, /ai joke, /ai compliment [player], /ai announce [message], /ai search [topic], /ai math [problem], /ai alltools.")
-    AI_FUNCTIONS.SendAI("Existing: /ai rejoin, serverhop, esp, car, fly, goto, orbit/circle, autopilot, explore, goal, spin, dance, float, backflip, speed, jump, roast, sing, copychat, remember, whitelist, stop, status, info. Owner: /ai whitelist Control On/Off, /ai disable cooldown, /ai enable cooldown, /ai naughtylist [player], /ai unnaughtylist [player].")
+    AI_FUNCTIONS.SendAI("New: /ai player [username], health, position, team, inventory, map, nearby, distance, ping, fps, serverinfo, calculate [equation], summarize [text], translate [text], analyze, timer, notes, model, resetkey. Use the searchable Groq Menu Quick Actions to browse every command.")
+    AI_FUNCTIONS.SendAI("Owner-only: whitelist/unwhitelist, whitelist list, naughtylist/unnaughtylist, prefix, remember/unremember, resetkey, control on/off, and cooldown settings.")
 end
 
 AI_FUNCTIONS.ResetOwnCharacter = function()
@@ -3872,20 +3883,6 @@ AI_FUNCTIONS.ResetOwnCharacter = function()
     if not resetOK then
         warn("[AI] Could not reset character cleanly: " .. tostring(resetError))
     end
-end
-
-AI_FUNCTIONS.QueueOriginalSong = function(songName)
-    local title = AI_FUNCTIONS.Trim(songName)
-    if title == "" then
-        AI_FUNCTIONS.SendAI("Use /ai sing [song name]. I can make a short original song about its general theme, but I can't reproduce copyrighted lyrics.")
-        return
-    end
-
-    AI_FUNCTIONS.QueueQuestion(
-        "Create a short original 4-line song inspired only by the broad theme or mood associated with the song title: "
-        .. title .. ". Do not search for, quote, reproduce, or closely imitate the real song's lyrics. Make new wording and clearly present it as an original version.",
-        LocalPlayer
-    )
 end
 
 AI_FUNCTIONS.QueueFriendlyRoast = function()
@@ -4082,10 +4079,433 @@ AI_FUNCTIONS.StartServerHop = function()
 end
 
 --========================================
+-- REQUESTED GENERAL / PLAYER / WORLD / UTILITY COMMANDS
+--========================================
+
+local function GetTargetPlayerFromArgs(args, prefix)
+    local value = AI_FUNCTIONS.Trim(tostring(args or ""):sub(#prefix + 1))
+    if value == "" then return LocalPlayer end
+    local player, reason = AI_FUNCTIONS.FindPlayerByNameOrDisplayName(value)
+    if not player then AI_FUNCTIONS.SendAI(reason or "Player not found.") end
+    return player
+end
+
+local function GetTargetSnapshot(player)
+    local character, humanoid, root = AI_FUNCTIONS.GetCharacterParts(player)
+    if not character then return nil, nil, nil end
+    return character, humanoid, root
+end
+
+local function FormatPosition(root)
+    if not root then return "Position unavailable." end
+    local p = root.Position
+    return string.format("X %.1f | Y %.1f | Z %.1f", p.X, p.Y, p.Z)
+end
+
+local function SaveUserNotes()
+    pcall(function()
+        if type(writefile) == "function" then
+            writefile("roblox_ai_notes.json", HttpService:JSONEncode(userNotes))
+        end
+    end)
+end
+
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile("roblox_ai_notes.json") then
+        local decoded = HttpService:JSONDecode(readfile("roblox_ai_notes.json"))
+        if type(decoded) == "table" then userNotes = decoded end
+    end
+end)
+
+AI_FUNCTIONS.HandleRequestedCommand = function(args)
+    local clean = AI_FUNCTIONS.Trim(args)
+    local lower = AI_FUNCTIONS.SafeLower(clean)
+    local arg = clean:match("^%S+%s+(.+)$") or ""
+
+    -- Owner-only aliases for the existing whitelist-control switch.
+    if lower == "control on" then
+        whitelistControlEnabled = true
+        AI_FUNCTIONS.SendAI("Whitelist control ON.")
+        return true
+    elseif lower == "control off" then
+        whitelistControlEnabled = false
+        AI_FUNCTIONS.SendAI("Whitelist control OFF.")
+        return true
+    end
+
+    -- General and interface commands.
+    if lower == "help" or lower == "commands" or lower == "info" then
+        AI_FUNCTIONS.SendCommandInfo()
+        return true
+    elseif lower == "about" then
+        AI_FUNCTIONS.SendAI("I'm a Roblox client-side AI assistant powered by your saved Groq API key. I can answer questions and report game data that this client can actually see.")
+        return true
+    elseif lower == "version" then
+        AI_FUNCTIONS.SendAI("Roblox AI command pack v2. Current Groq model: " .. tostring(MODEL) .. ".")
+        return true
+    elseif lower == "menu" or lower == "showui" then
+        if activeGroqPanel then activeGroqPanel.Visible = true end
+        if activeGroqLauncher then activeGroqLauncher.Visible = true end
+        AI_FUNCTIONS.SendAI("Groq Menu opened.")
+        return true
+    elseif lower == "close" or lower == "hideui" then
+        if activeGroqPanel then activeGroqPanel.Visible = false end
+        if activeGroqLauncher then activeGroqLauncher.Visible = true end
+        AI_FUNCTIONS.SendAI("Groq Menu closed. Tap the AI button to reopen it.")
+        return true
+    elseif lower == "clear" then
+        if type(activeGroqSetOutput) == "function" then
+            activeGroqSetOutput(" ")
+        else
+            AI_FUNCTIONS.SendAI("Nothing to clear in this chat command.")
+        end
+        return true
+    elseif lower == "restart" then
+        if StopMimic then StopMimic() end
+        AI_FUNCTIONS.SetCrouchState(false, true)
+        StopCar()
+        StopFly()
+        StopMovement()
+        StopSpin()
+        AI_FUNCTIONS.StopCustomAnimation()
+        if activeGroqPanel then activeGroqPanel.Visible = true end
+        AI_FUNCTIONS.SendAI("Active movement and animations were stopped; the Groq Menu was reopened. The script itself was not reloaded.")
+        return true
+    elseif lower == "stop" then
+        -- Existing stop handler performs the actual cleanup.
+        return false
+
+    -- Player information. Only replicated/public character properties are read.
+    elseif lower == "players" then
+        return false -- existing player list handler
+    elseif lower == "username" or lower == "displayname" or lower == "userid" or lower == "health"
+        or lower == "maxhealth" or lower == "position" or lower == "coordinates" or lower == "team"
+        or lower == "character" then
+        local player = LocalPlayer
+        local character, humanoid, root = GetTargetSnapshot(player)
+        if lower == "username" then
+            AI_FUNCTIONS.SendAI("Username: " .. player.Name)
+        elseif lower == "displayname" then
+            AI_FUNCTIONS.SendAI("Display name: " .. player.DisplayName)
+        elseif lower == "userid" then
+            AI_FUNCTIONS.SendAI("UserId: " .. tostring(player.UserId))
+        elseif lower == "health" then
+            AI_FUNCTIONS.SendAI(humanoid and string.format("Health: %.0f", humanoid.Health) or "Health unavailable.")
+        elseif lower == "maxhealth" then
+            AI_FUNCTIONS.SendAI(humanoid and string.format("Max health: %.0f", humanoid.MaxHealth) or "Max health unavailable.")
+        elseif lower == "position" or lower == "coordinates" then
+            AI_FUNCTIONS.SendAI(FormatPosition(root))
+        elseif lower == "team" then
+            AI_FUNCTIONS.SendAI("Team: " .. (player.Team and player.Team.Name or "No team assigned"))
+        else
+            if not character or not humanoid then
+                AI_FUNCTIONS.SendAI("Your character is not currently loaded.")
+            else
+                AI_FUNCTIONS.SendAI("Character: " .. character.Name .. " | Rig: " .. tostring(humanoid.RigType) .. " | State: " .. tostring(humanoid:GetState()))
+            end
+        end
+        return true
+    elseif lower == "player" then
+        AI_FUNCTIONS.SendAI("Use /ai player [Username or DisplayName].")
+        return true
+    elseif lower:match("^player%s+.+$") then
+        local player = GetTargetPlayerFromArgs(clean, "player")
+        if player then AI_FUNCTIONS.InspectPlayer(player.Name) end
+        return true
+    elseif lower == "inventory" or lower == "tools" then
+        AI_FUNCTIONS.QueueToolInfo()
+        return true
+
+    -- Character actions and animation status.
+    elseif lower == "unsit" then
+        AI_FUNCTIONS.SetSitState(false)
+        return true
+    elseif lower == "respawn" then
+        AI_FUNCTIONS.ResetOwnCharacter()
+        return true
+    elseif lower == "animation" then
+        AI_FUNCTIONS.SendAI("Current animation: " .. tostring(activeAnimationName or "none") .. ".")
+        return true
+    elseif lower == "stopanimation" then
+        AI_FUNCTIONS.StopCustomAnimation()
+        AI_FUNCTIONS.SendAI("Animation stopped.")
+        return true
+
+    -- Local visual settings. These affect only this client's Lighting settings.
+    elseif lower == "brightness" then
+        AI_FUNCTIONS.SendAI("Local brightness: " .. tostring(Lighting.Brightness) .. ". Use /ai brightness [0-10] to change it.")
+        return true
+    elseif lower:match("^brightness%s+[%d%.]+$") then
+        local value = tonumber(arg)
+        if not value or value < 0 or value > 10 then
+            AI_FUNCTIONS.SendAI("Choose brightness from 0 to 10.")
+        else
+            Lighting.Brightness = value
+            AI_FUNCTIONS.SendAI("Local brightness set to " .. tostring(value) .. ".")
+        end
+        return true
+    elseif lower == "fullbright" or lower == "fullbright on" then
+        if not fullbrightActive then
+            fullbrightOriginal = {
+                Brightness = Lighting.Brightness,
+                ClockTime = Lighting.ClockTime,
+                GlobalShadows = Lighting.GlobalShadows
+            }
+            fullbrightActive = true
+            Lighting.Brightness = 3
+            Lighting.ClockTime = 14
+            Lighting.GlobalShadows = false
+            AI_FUNCTIONS.SendAI("Local fullbright enabled.")
+        else
+            AI_FUNCTIONS.SendAI("Fullbright is already enabled. Use /ai fullbright off to restore.")
+        end
+        return true
+    elseif lower == "fullbright off" then
+        if fullbrightActive and fullbrightOriginal then
+            Lighting.Brightness = fullbrightOriginal.Brightness
+            Lighting.ClockTime = fullbrightOriginal.ClockTime
+            Lighting.GlobalShadows = fullbrightOriginal.GlobalShadows
+            fullbrightActive = false
+            fullbrightOriginal = nil
+        end
+        AI_FUNCTIONS.SendAI("Local fullbright disabled; original Lighting settings restored.")
+        return true
+    elseif lower == "graphics" then
+        AI_FUNCTIONS.SendAI("Local graphics details: Lighting technology " .. tostring(Lighting.Technology)
+            .. ", global shadows " .. tostring(Lighting.GlobalShadows)
+            .. ", brightness " .. tostring(Lighting.Brightness)
+            .. ". Roblox does not expose the full device graphics-quality slider to this script.")
+        return true
+    elseif lower == "lookat" or lower == "inspectobject" then
+        local camera = Workspace.CurrentCamera
+        if not camera then
+            AI_FUNCTIONS.SendAI("Camera is unavailable.")
+            return true
+        end
+        local size = camera.ViewportSize
+        local ray = camera:ViewportPointToRay(size.X / 2, size.Y / 2)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = LocalPlayer.Character and {LocalPlayer.Character} or {}
+        local hit = Workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+        if hit and hit.Instance then
+            AI_FUNCTIONS.SendAI("Looking at " .. hit.Instance.Name .. " | " .. hit.Instance.ClassName .. " | " .. tostring(hit.Material)
+                .. " | " .. string.format("%.1f studs", (hit.Position - camera.CFrame.Position).Magnitude))
+        else
+            AI_FUNCTIONS.SendAI("No object detected at the center of your screen.")
+        end
+        return true
+    elseif lower == "screenshot" then
+        AI_FUNCTIONS.SendAI("Roblox does not expose a supported screenshot-capture API to this LocalScript. Use your device's screenshot controls.")
+        return true
+
+    -- World / server information from the current client session.
+    elseif lower == "map" then
+        AI_FUNCTIONS.SendAI("Place: " .. tostring(game.Name) .. " | Workspace: " .. tostring(Workspace.Name)
+            .. " | PlaceId: " .. tostring(game.PlaceId))
+        return true
+    elseif lower == "distance" then
+        AI_FUNCTIONS.SendAI("Use /ai distance [player].")
+        return true
+    elseif lower:match("^distance%s+.+$") then
+        local player = GetTargetPlayerFromArgs(clean, "distance")
+        local _, _, ownRoot = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        local targetRoot = nil
+        if player then
+            local _, _, foundRoot = AI_FUNCTIONS.GetCharacterParts(player)
+            targetRoot = foundRoot
+        end
+        if ownRoot and targetRoot then
+            AI_FUNCTIONS.SendAI(string.format("Distance to %s: %.1f studs.", player.Name, (ownRoot.Position - targetRoot.Position).Magnitude))
+        else
+            AI_FUNCTIONS.SendAI("Could not calculate distance; one of the characters is unavailable.")
+        end
+        return true
+    elseif lower == "time" then
+        AI_FUNCTIONS.SendAI("In-game Lighting clock time: " .. string.format("%02d:%02d", math.floor(Lighting.ClockTime), math.floor((Lighting.ClockTime % 1) * 60)) .. ".")
+        return true
+    elseif lower == "weather" then
+        local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+        local clouds = Workspace.Terrain and Workspace.Terrain:FindFirstChildOfClass("Clouds")
+        local parts = {}
+        if atmosphere then AI_FUNCTIONS.Append(parts, "Atmosphere density " .. tostring(atmosphere.Density)) end
+        if clouds then AI_FUNCTIONS.Append(parts, "Cloud cover " .. tostring(clouds.Cover) .. ", density " .. tostring(clouds.Density)) end
+        AI_FUNCTIONS.SendAI(#parts > 0 and ("In-game sky settings: " .. table.concat(parts, "; ") .. ".") or "No Atmosphere or Clouds settings are replicated in this game.")
+        return true
+    elseif lower == "objects" then
+        local _, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        if not root then AI_FUNCTIONS.SendAI("Character position unavailable.") return true end
+        local params = OverlapParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = LocalPlayer.Character and {LocalPlayer.Character} or {}
+        params.MaxParts = 120
+        local ok, nearbyParts = pcall(function() return Workspace:GetPartBoundsInRadius(root.Position, 60, params) end)
+        if not ok then AI_FUNCTIONS.SendAI("Nearby objects could not be scanned by this client.") return true end
+        local seen, names = {}, {}
+        for _, part in ipairs(nearbyParts) do
+            if part:IsA("BasePart") then
+                local model = part:FindFirstAncestorOfClass("Model")
+                local target = model or part
+                if not seen[target] then
+                    seen[target] = true
+                    AI_FUNCTIONS.Append(names, target.Name)
+                    if #names >= 12 then break end
+                end
+            end
+        end
+        AI_FUNCTIONS.SendAI(#names > 0 and ("Nearby visible objects: " .. table.concat(names, ", ") .. ".") or "No nearby objects detected.")
+        return true
+    elseif lower == "location" then
+        local _, _, root = AI_FUNCTIONS.GetCharacterParts(LocalPlayer)
+        AI_FUNCTIONS.SendAI(root and ("Current position: " .. FormatPosition(root)) or "Location unavailable.")
+        return true
+
+    elseif lower == "serverinfo" or lower == "gameinfo" then
+        AI_FUNCTIONS.SendAI("Game: " .. tostring(game.Name) .. " | PlaceId: " .. tostring(game.PlaceId)
+            .. " | PlaceVersion: " .. tostring(game.PlaceVersion) .. " | Players: " .. tostring(#Players:GetPlayers())
+            .. " | JobId: " .. tostring(game.JobId))
+        return true
+    elseif lower == "ping" then
+        local pingText = nil
+        pcall(function()
+            local network = Stats:FindFirstChild("Network")
+            local serverStats = network and network:FindFirstChild("ServerStatsItem")
+            local dataPing = serverStats and serverStats:FindFirstChild("Data Ping")
+            if dataPing then pingText = dataPing:GetValueString() end
+        end)
+        AI_FUNCTIONS.SendAI(pingText and ("Network ping: " .. pingText .. ".") or "Network ping isn't exposed by this client.")
+        return true
+    elseif lower == "fps" then
+        local frames = 0
+        local connection
+        local menuSink = AI_MENU_COMMAND_SINK
+        connection = RunService.RenderStepped:Connect(function() frames = frames + 1 end)
+        task.delay(1, function()
+            if connection then connection:Disconnect() end
+            local message = "Approximate client FPS: " .. tostring(frames) .. "."
+            if type(menuSink) == "function" then pcall(menuSink, message) else AI_FUNCTIONS.SendAI(message) end
+        end)
+        return true
+    elseif lower == "jobid" then
+        AI_FUNCTIONS.SendAI("JobId: " .. tostring(game.JobId))
+        return true
+    elseif lower == "placeid" then
+        AI_FUNCTIONS.SendAI("PlaceId: " .. tostring(game.PlaceId))
+        return true
+    elseif lower == "playerscount" then
+        AI_FUNCTIONS.SendAI("Players in this server: " .. tostring(#Players:GetPlayers()) .. ".")
+        return true
+
+    -- AI helper commands. These are added as prompt aliases, using the existing Groq queue.
+    elseif lower:match("^ask%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion(arg, LocalPlayer)
+        return true
+    elseif lower:match("^explain%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion("Explain this topic clearly with examples: " .. arg, LocalPlayer)
+        return true
+    elseif lower:match("^calculate%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion("Calculate and verify this expression. Show the working: " .. arg, LocalPlayer)
+        return true
+    elseif lower:match("^summarize%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion("Summarize this text accurately: " .. arg, LocalPlayer)
+        return true
+    elseif lower:match("^translate%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion("Translate this text. Infer the likely target language only if stated; otherwise ask which language is wanted: " .. arg, LocalPlayer)
+        return true
+    elseif lower == "analyze" then
+        AI_FUNCTIONS.QueueQuestion("Analyze my current visible game context and explain only what can be confirmed.", LocalPlayer)
+        return true
+    elseif lower:match("^analyze%s+.+$") then
+        AI_FUNCTIONS.QueueQuestion("Analyze this carefully: " .. arg, LocalPlayer)
+        return true
+
+    -- Utilities: clipboard, timers, notes, settings, model, reset-key overlay.
+    elseif lower:match("^copy%s+.+$") then
+        local textToCopy = arg
+        if type(setclipboard) == "function" then
+            local ok, err = pcall(setclipboard, textToCopy)
+            AI_FUNCTIONS.SendAI(ok and "Copied to clipboard." or ("Clipboard failed: " .. tostring(err)))
+        else
+            AI_FUNCTIONS.SendAI("This executor does not expose a clipboard API.")
+        end
+        return true
+    elseif lower == "clipboard" then
+        if type(getclipboard) == "function" then
+            local ok, value = pcall(getclipboard)
+            AI_FUNCTIONS.SendAI(ok and ("Clipboard: " .. tostring(value):sub(1, 300)) or "Clipboard could not be read.")
+        else
+            AI_FUNCTIONS.SendAI("This executor does not expose clipboard reading.")
+        end
+        return true
+    elseif lower == "timer" or lower == "countdown" then
+        AI_FUNCTIONS.SendAI("Use /ai timer [seconds] or /ai countdown [seconds].")
+        return true
+    elseif lower:match("^timer%s+%d+$") or lower:match("^countdown%s+%d+$") then
+        local seconds = tonumber(arg)
+        if not seconds or seconds < 1 or seconds > 3600 then
+            AI_FUNCTIONS.SendAI("Choose a timer from 1 to 3600 seconds.")
+            return true
+        end
+        local menuSink = AI_MENU_COMMAND_SINK
+        AI_FUNCTIONS.SendAI("Timer started for " .. tostring(seconds) .. " seconds.")
+        task.delay(seconds, function()
+            local message = "Timer finished: " .. tostring(seconds) .. " seconds."
+            if type(menuSink) == "function" then pcall(menuSink, message) else AI_FUNCTIONS.SendAI(message) end
+        end)
+        return true
+    elseif lower == "notes" then
+        local lines = {}
+        for i, note in ipairs(userNotes) do
+            if i > 15 then break end
+            AI_FUNCTIONS.Append(lines, tostring(i) .. ". " .. tostring(note))
+        end
+        AI_FUNCTIONS.SendAI(#lines > 0 and table.concat(lines, " | ") or "No notes saved. Use /ai notes add [text].")
+        return true
+    elseif lower:match("^notes%s+add%s+.+$") then
+        local note = clean:match("^[Nn][Oo][Tt][Ee][Ss]%s+[Aa][Dd][Dd]%s+(.+)$")
+        AI_FUNCTIONS.Append(userNotes, note)
+        SaveUserNotes()
+        AI_FUNCTIONS.SendAI("Note saved.")
+        return true
+    elseif lower:match("^notes%s+clear$") then
+        userNotes = {}
+        SaveUserNotes()
+        AI_FUNCTIONS.SendAI("Notes cleared.")
+        return true
+    elseif lower == "settings" then
+        AI_FUNCTIONS.SendAI("Model: " .. tostring(MODEL) .. " | Prefix: " .. AI_COMMAND_PREFIX .. "ai | Cooldowns: " .. (cooldownEnabled and "on" or "off") .. " | Whitelist control: " .. (whitelistControlEnabled and "on" or "off") .. ".")
+        return true
+    elseif lower == "model" then
+        AI_FUNCTIONS.SendAI("Current model: " .. tostring(MODEL) .. ". Change it in the Groq model selector.")
+        return true
+    elseif lower == "resetkey" then
+        if activeGroqResetOverlay then activeGroqResetOverlay.Visible = true end
+        AI_FUNCTIONS.SendAI("Reset Key panel opened.")
+        return true
+    elseif lower == "cooldown" then
+        AI_FUNCTIONS.SendAI("Cooldowns are " .. (cooldownEnabled and "enabled" or "disabled") .. ": 10 seconds for whitelisted and 20 seconds for non-whitelisted users.")
+        return true
+
+    -- Explicit list action must be checked before the generic whitelist target handler.
+    elseif lower == "whitelist list" then
+        local names = {}
+        for key, value in pairs(Whitelist) do
+            if value == true and type(key) == "string" then AI_FUNCTIONS.Append(names, key) end
+        end
+        table.sort(names)
+        AI_FUNCTIONS.SendAI(#names > 0 and ("Whitelist entries: " .. table.concat(names, ", ")) or "Whitelist is empty.")
+        return true
+    end
+
+    return false
+end
+
+--========================================
 -- OWNER COMMANDS
 --========================================
 
 AI_FUNCTIONS.HandleOwnerCommand = function(args)
+    if AI_FUNCTIONS.HandleRequestedCommand(args) then return true end
     local lower = AI_FUNCTIONS.SafeLower(args)
 
     -- Only the owner can enable/disable remote control by whitelisted users.
@@ -4217,13 +4637,6 @@ AI_FUNCTIONS.HandleOwnerCommand = function(args)
         return true
     elseif lower == "roast" then
         AI_FUNCTIONS.QueueFriendlyRoast()
-        return true
-    elseif lower == "sing" then
-        AI_FUNCTIONS.QueueOriginalSong("")
-        return true
-    elseif lower:match("^sing%s+.+$") then
-        local songName = AI_FUNCTIONS.Trim(args:match("^[Ss][Ii][Nn][Gg]%s+(.+)$"))
-        AI_FUNCTIONS.QueueOriginalSong(songName)
         return true
     elseif lower == "copychat" then
         AI_FUNCTIONS.SendAI("Use /ai copychat [Username or DisplayName] to relay their public chat through your account using [DisplayName]: message, or /ai copychat off to stop.")
@@ -4538,9 +4951,9 @@ AI_FUNCTIONS.IsRestrictedCommand = function(args)
         or lower == "remember" or lower:match("^remember%s+") ~= nil
         or lower == "unremember" or lower:match("^unremember%s+") ~= nil
         or lower == "esp" or lower == "esp on" or lower == "esp off" or lower == "esp stop"
-        or lower == "explode" or lower == "reset"
+        or lower == "explode" or lower == "reset" or lower == "respawn"
         or lower == "fly" or lower == "fly on" or lower == "fly off" or lower == "fly stop"
-        or lower == "roast" or lower == "sing" or lower:match("^sing%s+") ~= nil
+        or lower == "roast"
         or lower == "copychat" or lower:match("^copychat%s+") ~= nil
         or lower == "goto" or lower:match("^goto%s+") ~= nil
         or lower == "come" or lower:match("^come%s+") ~= nil
@@ -4558,7 +4971,7 @@ AI_FUNCTIONS.IsRestrictedCommand = function(args)
         or lower:match("^goal%s") ~= nil
         or lower == "speed" or lower:match("^speed%s+") ~= nil
         or lower == "jump" or lower:match("^jump%s+") ~= nil
-        or lower == "sit" or lower == "stand"
+        or lower == "sit" or lower == "stand" or lower == "unsit" or lower == "respawn"
         or lower == "crouch" or lower == "crouch on" or lower == "crouch off"
         or lower == "wave" or lower == "point" or lower == "players"
         or lower == "inspect" or lower:match("^inspect%s+") ~= nil
@@ -4575,6 +4988,20 @@ AI_FUNCTIONS.IsRestrictedCommand = function(args)
         or lower == "fling" or lower:match("^fling%s+") ~= nil
         or lower == "whitelist" or lower:match("^whitelist%s") ~= nil
         or lower == "unwhitelist" or lower:match("^unwhitelist%s") ~= nil
+        or lower == "help" or lower == "about" or lower == "version" or lower == "menu" or lower == "close" or lower == "clear" or lower == "restart"
+        or lower == "player" or lower:match("^player%s+.+$") ~= nil
+        or lower == "username" or lower == "displayname" or lower == "userid" or lower == "health" or lower == "maxhealth"
+        or lower == "position" or lower == "coordinates" or lower == "team" or lower == "character" or lower == "inventory" or lower == "tools"
+        or lower == "unsit" or lower == "respawn" or lower == "animation" or lower == "stopanimation"
+        or lower == "brightness" or lower:match("^brightness%s+") ~= nil or lower == "fullbright" or lower == "fullbright on" or lower == "fullbright off" or lower == "graphics" or lower == "hideui" or lower == "showui" or lower == "lookat" or lower == "screenshot"
+        or lower == "map" or lower == "distance" or lower:match("^distance%s+") ~= nil or lower == "time" or lower == "weather" or lower == "objects" or lower == "inspectobject" or lower == "location"
+        or lower == "serverinfo" or lower == "ping" or lower == "fps" or lower == "jobid" or lower == "placeid" or lower == "gameinfo" or lower == "playerscount"
+        or lower:match("^ask%s+.+$") ~= nil or lower:match("^explain%s+.+$") ~= nil or lower:match("^calculate%s+.+$") ~= nil
+        or lower:match("^summarize%s+.+$") ~= nil or lower:match("^translate%s+.+$") ~= nil or lower == "analyze" or lower:match("^analyze%s+.+$") ~= nil
+        or lower:match("^copy%s+.+$") ~= nil or lower == "clipboard" or lower == "timer" or lower == "countdown" or lower:match("^timer%s+") ~= nil or lower:match("^countdown%s+") ~= nil
+        or lower == "notes" or lower:match("^notes%s+") ~= nil or lower == "settings" or lower == "model" or lower == "cooldown"
+        or lower == "whitelist list" or lower == "control on" or lower == "control off" or lower == "resetkey"
+        or lower == "alltools" or lower == "nearby" or lower == "surroundings"
 end
 
 -- When enabled by the owner, whitelisted players may issue only these avatar
@@ -4584,6 +5011,9 @@ AI_FUNCTIONS.IsOwnerOnlyCommand = function(args)
     local lower = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(args))
     return lower == "whitelist control" or lower == "whitelist control on" or lower == "whitelist control off"
         or lower == "disable cooldown" or lower == "enable cooldown"
+        or lower == "control on" or lower == "control off" or lower == "resetkey"
+        or lower == "clipboard" or lower == "notes" or lower:match("^notes%s+") ~= nil
+        or lower:match("^copy%s+.+$") ~= nil
         or lower == "naughtylist" or lower:match("^naughtylist%s+.+$") ~= nil
         or lower == "unnaughtylist" or lower:match("^unnaughtylist%s+.+$") ~= nil
         or lower == "prefix" or lower:match("^prefix%s+.+$") ~= nil
@@ -4609,13 +5039,13 @@ AI_FUNCTIONS.IsWhitelistControlCommand = function(args)
         or lower == "float" or lower == "float on" or lower == "float off"
         or lower == "orbit" or lower == "orbit off" or lower == "orbit stop"
         or lower:match("^orbit%s+.+$") ~= nil
-        or lower == "animation off" or lower == "stop"
+        or lower == "animation off" or lower == "stopanimation" or lower == "stop" or lower == "restart"
         or lower == "autopilot" or lower == "autopilot on" or lower == "autopilot off"
         or lower == "explore" or lower == "explore on" or lower == "explore off"
         or lower == "goal explore" or lower == "goal explore on" or lower == "goal explore off" or lower == "goal stop"
         or lower == "speed" or lower:match("^speed%s+[%d%.]+$") ~= nil
         or lower == "jump" or lower:match("^jump%s+[%d%.]+$") ~= nil
-        or lower == "sit" or lower == "stand"
+        or lower == "sit" or lower == "stand" or lower == "unsit" or lower == "respawn"
         or lower == "crouch" or lower == "crouch on" or lower == "crouch off"
         or lower == "wave" or lower == "point"
         or lower == "follow" or lower:match("^follow%s+.+$") ~= nil
@@ -5201,6 +5631,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     launcher.TextColor3 = Color3.new(1, 1, 1)
     launcher.TextSize = 15
     launcher.Parent = gui
+    activeGroqLauncher = launcher
     local launcherCorner = Instance.new("UICorner") launcherCorner.CornerRadius = UDim.new(1, 0) launcherCorner.Parent = launcher
 
     -- Medium-size panel starts hidden; it only appears after the startup key step
@@ -5222,6 +5653,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     panel.BorderSizePixel = 0
     panel.Visible = false
     panel.Parent = gui
+    activeGroqPanel = panel
     local panelCorner = Instance.new("UICorner") panelCorner.CornerRadius = UDim.new(0, 12) panelCorner.Parent = panel
     local panelStroke = Instance.new("UIStroke") panelStroke.Color = Color3.fromRGB(75, 85, 105) panelStroke.Parent = panel
 
@@ -5326,42 +5758,78 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     quickTitle.Position = UDim2.new(0, 12, 0, 141)
     quickTitle.Size = UDim2.new(1, -24, 0, 14)
     quickTitle.Font = Enum.Font.GothamBold
-    quickTitle.Text = "QUICK ACTIONS"
+    quickTitle.Text = "QUICK ACTIONS  •  SEARCH COMMANDS"
     quickTitle.TextColor3 = Color3.fromRGB(190, 198, 212)
     quickTitle.TextSize = 9
     quickTitle.TextXAlignment = Enum.TextXAlignment.Left
     quickTitle.Parent = panel
 
+    local quickSearch = Instance.new("TextBox")
+    quickSearch.Name = "QuickActionSearch"
+    quickSearch.Position = UDim2.new(0, 12, 0, 157)
+    quickSearch.Size = UDim2.new(1, -24, 0, 20)
+    quickSearch.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    quickSearch.BorderSizePixel = 0
+    quickSearch.ClearTextOnFocus = false
+    quickSearch.Font = Enum.Font.Gotham
+    quickSearch.PlaceholderText = "Filter commands..."
+    quickSearch.Text = ""
+    quickSearch.TextColor3 = Color3.fromRGB(245, 247, 250)
+    quickSearch.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
+    quickSearch.TextSize = 9
+    quickSearch.Parent = panel
+    local quickSearchCorner = Instance.new("UICorner") quickSearchCorner.CornerRadius = UDim.new(0, 6) quickSearchCorner.Parent = quickSearch
+    local quickSearchPadding = Instance.new("UIPadding") quickSearchPadding.PaddingLeft = UDim.new(0, 7) quickSearchPadding.Parent = quickSearch
+
     local quickScroll = Instance.new("ScrollingFrame")
     quickScroll.Name = "QuickActions"
-    quickScroll.Position = UDim2.new(0, 12, 0, 158)
-    quickScroll.Size = UDim2.new(1, -24, 0, 88)
+    quickScroll.Position = UDim2.new(0, 12, 0, 181)
+    quickScroll.Size = UDim2.new(1, -24, 0, 63)
     quickScroll.BackgroundTransparency = 1
     quickScroll.BorderSizePixel = 0
     quickScroll.ScrollBarThickness = 3
-    quickScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
     quickScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
     quickScroll.Parent = panel
 
     local quickButtons = {}
     local quickSpecs = {
-        {"HELP", "info"}, {"DESCRIBE", "describe"}, {"MY TOOLS", "tool"},
-        {"ALL TOOLS", "alltools"}, {"PLAYERS", "players"}, {"SEARCH WEB", "search"},
-        {"MATH HELP", "math"}, {"DANCE", "dance"}, {"FLY", "fly"},
-        {"FOLLOW", "follow"}, {"INSPECT", "inspect"}, {"STOP", "stop"},
-        {"MY STATUS", "status"}, {"NEARBY", "nearby"}, {"SIT", "sit"},
-        {"WAVE", "wave"}, {"POINT", "point"}, {"COPY CHAT", "copychat"}
+        {"HELP", "help"}, {"COMMANDS", "commands"}, {"INFO", "info"}, {"STATUS", "status"}, {"ABOUT", "about"}, {"VERSION", "version"}, {"MENU", "menu"}, {"CLOSE", "close"}, {"CLEAR", "clear"}, {"STOP", "stop"}, {"RESTART", "restart"},
+        {"PLAYERS", "players"}, {"PLAYER [NAME]", "player", true}, {"USERNAME", "username"}, {"DISPLAY NAME", "displayname"}, {"USER ID", "userid"}, {"HEALTH", "health"}, {"MAX HEALTH", "maxhealth"}, {"POSITION", "position"}, {"COORDINATES", "coordinates"}, {"TEAM", "team"}, {"CHARACTER", "character"}, {"INVENTORY", "inventory"}, {"TOOLS", "tools"},
+        {"SIT", "sit"}, {"UNSIT", "unsit"}, {"RESET", "reset"}, {"RESPAWN", "respawn"}, {"SPEED [N]", "speed", true}, {"JUMP [N]", "jump", true}, {"ANIMATION", "animation"}, {"STOP ANIMATION", "stopanimation"},
+        {"BRIGHTNESS", "brightness"}, {"FULLBRIGHT", "fullbright"}, {"GRAPHICS", "graphics"}, {"HIDE UI", "hideui"}, {"SHOW UI", "showui"}, {"INSPECT [PLAYER]", "inspect", true}, {"LOOK AT", "lookat"}, {"SCREENSHOT", "screenshot"},
+        {"MAP", "map"}, {"NEARBY", "nearby"}, {"DISTANCE [PLAYER]", "distance", true}, {"TIME", "time"}, {"WEATHER", "weather"}, {"OBJECTS", "objects"}, {"INSPECT OBJECT", "inspectobject"}, {"LOCATION", "location"},
+        {"SERVER INFO", "serverinfo"}, {"PING", "ping"}, {"FPS", "fps"}, {"REJOIN", "rejoin"}, {"JOB ID", "jobid"}, {"PLACE ID", "placeid"}, {"GAME INFO", "gameinfo"}, {"PLAYERS COUNT", "playerscount"},
+        {"ASK [QUESTION]", "ask", true}, {"EXPLAIN [TOPIC]", "explain", true}, {"CALCULATE [EQ]", "calculate", true}, {"SUMMARIZE [TEXT]", "summarize", true}, {"TRANSLATE [TEXT]", "translate", true}, {"ANALYZE", "analyze"}, {"REMEMBER [PLAYER]", "remember", true}, {"UNREMEMBER [PLAYER]", "unremember", true}, {"SEARCH [QUERY]", "search", true}, {"ANNOUNCE [MESSAGE]", "announce", true},
+        {"COPY [TEXT]", "copy", true}, {"CLIPBOARD", "clipboard"}, {"TIMER [SEC]", "timer", true}, {"COUNTDOWN [SEC]", "countdown", true}, {"NOTES", "notes"}, {"SETTINGS", "settings"}, {"PREFIX [SYMBOL]", "prefix", true}, {"MODEL", "model"}, {"RESET KEY", "resetkey"},
+        {"WHITELIST [PLAYER]", "whitelist", true}, {"UNWHITELIST [PLAYER]", "unwhitelist", true}, {"WHITELIST LIST", "whitelist list"}, {"NAUGHTYLIST [PLAYER]", "naughtylist", true}, {"UNNAUGHTYLIST [PLAYER]", "unnaughtylist", true}, {"COOLDOWN", "cooldown"}, {"DISABLE COOLDOWN", "disable cooldown"}, {"ENABLE COOLDOWN", "enable cooldown"}, {"CONTROL ON", "control on"}, {"CONTROL OFF", "control off"},
+        {"DESCRIBE", "describe"}, {"ALL TOOLS", "alltools"}, {"DANCE", "dance"}, {"FLY", "fly"}, {"FOLLOW [PLAYER]", "follow", true}, {"WAVE", "wave"}, {"POINT", "point"}, {"COPY CHAT [PLAYER]", "copychat", true}, {"OBJECTIVE", "objective"}, {"TOOL INFO", "tool"}, {"JOKE", "joke"}, {"COMPLIMENT [PLAYER]", "compliment", true}, {"GOTO [PLAYER]", "goto", true}, {"COME [PLAYER]", "come", true}, {"SPIN", "spin"}, {"ORBIT [PLAYER]", "orbit", true}, {"BACKFLIP", "backflip"}, {"FLOAT", "float"}, {"CAR", "car"}, {"ESP", "esp"}, {"MIMIC [PLAYER]", "mimic", true}, {"EXPLORE", "explore"}, {"AUTOPILOT", "autopilot"}, {"GOAL [TEXT]", "goal", true}
     }
+
     local innerWidth = panelWidth - 24
-    local gap = 5
+    local gap = 4
     local buttonWidth = (innerWidth - gap * 2) / 3
+    local function RefreshQuickActions()
+        local filter = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(quickSearch.Text))
+        local visibleIndex = 0
+        for _, item in ipairs(quickButtons) do
+            local haystack = AI_FUNCTIONS.SafeLower(item.label .. " " .. item.command)
+            local visible = filter == "" or haystack:find(filter, 1, true) ~= nil
+            item.button.Visible = visible
+            if visible then
+                local row = math.floor(visibleIndex / 3)
+                local col = visibleIndex % 3
+                item.button.Position = UDim2.new(0, col * (buttonWidth + gap), 0, row * 23)
+                visibleIndex = visibleIndex + 1
+            end
+        end
+        quickScroll.CanvasSize = UDim2.new(0, 0, 0, math.ceil(visibleIndex / 3) * 23)
+        quickScroll.CanvasPosition = Vector2.new(0, 0)
+    end
+
     for index, spec in ipairs(quickSpecs) do
-        local row = math.floor((index - 1) / 3)
-        local col = (index - 1) % 3
         local b = Instance.new("TextButton")
         b.Name = "Quick" .. tostring(index)
-        b.Position = UDim2.new(0, col * (buttonWidth + gap), 0, row * 24)
-        b.Size = UDim2.new(0, buttonWidth, 0, 22)
+        b.Size = UDim2.new(0, buttonWidth, 0, 21)
         b.BackgroundColor3 = Color3.fromRGB(61, 68, 84)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.GothamBold
@@ -5370,8 +5838,15 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         b.TextSize = 8
         b.Parent = quickScroll
         local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 6) c.Parent = b
-        quickButtons[#quickButtons + 1] = {button = b, command = spec[2]}
+        quickButtons[#quickButtons + 1] = {
+            button = b,
+            label = spec[1],
+            command = spec[2],
+            needsInput = spec[3] == true
+        }
     end
+    quickSearch:GetPropertyChangedSignal("Text"):Connect(RefreshQuickActions)
+    RefreshQuickActions()
 
     local responseTitle = Instance.new("TextLabel")
     responseTitle.BackgroundTransparency = 1
@@ -5420,6 +5895,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
             outputFrame.CanvasPosition = Vector2.new(0, math.max(0, outputFrame.AbsoluteCanvasSize.Y - outputFrame.AbsoluteSize.Y))
         end)
     end
+    activeGroqSetOutput = setOutput
 
     askButton.MouseButton1Click:Connect(function()
         if busy then return end
@@ -5510,10 +5986,11 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     commandButton.MouseButton1Click:Connect(function() runCommand(inputBox.Text) end)
     for _, item in ipairs(quickButtons) do
         item.button.MouseButton1Click:Connect(function()
-            if item.command == "search" or item.command == "math" or item.command == "follow" or item.command == "inspect" or item.command == "copychat" then
+            if item.needsInput then
                 local extra = AI_FUNCTIONS.Trim(inputBox.Text)
                 if extra == "" then
-                    setOutput("Type a topic, player name, or username in the input box first, then tap " .. item.button.Text .. ".")
+                    setOutput("Type the required value in the input box first, then tap " .. item.label .. ".")
+                    pcall(function() inputBox:CaptureFocus() end)
                     return
                 end
                 runCommand(item.command .. " " .. extra)
@@ -5531,6 +6008,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     resetOverlay.Visible = false
     resetOverlay.ZIndex = 10
     resetOverlay.Parent = panel
+    activeGroqResetOverlay = resetOverlay
     local resetTitle = Instance.new("TextLabel")
     resetTitle.BackgroundTransparency = 1
     resetTitle.Position = UDim2.new(0, 14, 0, 42)
@@ -5723,7 +6201,7 @@ if AI_FUNCTIONS.Trim(AUTOLOAD_URL) == "" then
 end
 print("[AI] Awareness: on-demand avatar, visible world objects, nearby players, health, position, and visible non-combat tools")
 print("[AI] Research/math: automatic Groq browser search and Python code execution with GPT-OSS 20B/120B when supported")
-print("[AI] Groq quick actions: 18 buttons in a scrollable panel; web search, math, all tools, nearby, status, and controls")
+print("[AI] Groq quick actions: all requested commands plus preserved legacy shortcuts in a searchable scrollable panel")
 print("[AI] Commands and movement initialized")
 print("[AI] Whitelist control state: " .. (whitelistControlEnabled and "ON" or "OFF"))
 print("[AI] Cooldowns: " .. (cooldownEnabled and "ON (10s whitelisted / 20s non-whitelisted)" or "OFF"))
