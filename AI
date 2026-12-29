@@ -1495,12 +1495,67 @@ AI_FUNCTIONS.FindPlayerMentionedInQuestion = function(question)
     return best
 end
 
+-- Detect short, everyday questions so they receive one compact chat reply.
+-- Explicit explain/how-to/step-by-step requests keep the detailed answer path.
+AI_FUNCTIONS.IsSimpleQuestion = function(question)
+    local q = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(question))
+    if q == "" then return true end
+
+    local detailPhrases = {
+        "explain", "in detail", "step by step", "steps to", "walk me through",
+        "show your work", "show the working", "give examples", "with examples",
+        "compare", "difference between", "pros and cons", "analyze", "analyse",
+        "summarize", "summary of", "write an essay", "make a plan", "tutorial",
+        "how do i", "how can i", "how does", "how to", "why does", "why do",
+        "why is", "why are", "what are the steps", "tell me everything", "full explanation"
+    }
+    if AI_FUNCTIONS.HasAny(q, detailPhrases) then return false end
+
+    local wordCount = 0
+    for _ in q:gmatch("%S+") do wordCount = wordCount + 1 end
+    if #q > 135 or wordCount > 18 then return false end
+
+    -- Inventory scans and broad list requests naturally need more than one line.
+    if AI_FUNCTIONS.HasAny(q, {
+        "all players", "everyone", "everybody", "all tools", "list all",
+        "list every", "surroundings", "everything nearby", "all commands"
+    }) then
+        return false
+    end
+    return true
+end
+
+AI_FUNCTIONS.CompactSimpleAnswer = function(answer)
+    local text = AI_FUNCTIONS.Trim(tostring(answer or ""))
+    text = text:gsub("```.-```", " ")
+    text = text:gsub("[%c]", " "):gsub("%s+", " ")
+    text = text:gsub("^%s*[%-%*#]+%s*", "")
+    if text == "" then return "I'm not sure yet." end
+
+    -- Keep only the first sentence for everyday questions.
+    local firstSentence = text:match("^(.-[%.%!%?])%s")
+    if firstSentence and #firstSentence >= 4 then text = firstSentence end
+
+    -- One compact chat bubble: leave space for the [AI]: prefix.
+    local maxChars = 64
+    if #text > maxChars then
+        local clipped = text:sub(1, maxChars - 3)
+        local lastSpace = clipped:match("^.*()%s")
+        if lastSpace and lastSpace > 18 then
+            clipped = clipped:sub(1, lastSpace - 1)
+        end
+        text = AI_FUNCTIONS.Trim(clipped) .. "..."
+    end
+    return text
+end
+
 AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     local normalizedQuestion = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(question))
     local isQuickPing = normalizedQuestion == "test" or normalizedQuestion == "testing"
-    local awarenessContext = AI_FUNCTIONS.BuildAwarenessContext(question, speaker)
     local needsWebSearch = AI_FUNCTIONS.QuestionNeedsWebSearch(question)
     local needsCode = AI_FUNCTIONS.QuestionNeedsCodeExecution(question)
+    local isSimpleQuestion = isQuickPing or AI_FUNCTIONS.IsSimpleQuestion(question)
+    local awarenessContext = AI_FUNCTIONS.BuildAwarenessContext(question, speaker)
 
     -- Groq's built-in browser_search and code_interpreter currently require GPT-OSS.
     -- If another model is selected, temporarily use GPT-OSS 20B for that tool-assisted request.
@@ -1536,7 +1591,8 @@ When asked about players' tools, list only visible non-combat tools and clearly 
 Do not invent game controls, player inventory, surroundings, facts, or sources. Do not dump irrelevant context. If uncertain, say so and explain what would confirm it.
 Keep ordinary test and greeting replies to one short sentence. Complex questions can receive longer explanations. Avoid repeated sentences or filler.
 If this player is on the naughty list, respond in a harmlessly cheeky way for light topics. Never give deliberately false advice about safety, health, emergencies, money, or law.]] )
-            .. (needsWebSearch and "\n\nWEB SEARCH REQUIRED: Search the web before answering. Cite source names/domains and dates in the response; if search results conflict, explain the disagreement." or "")
+            .. (isSimpleQuestion and "\n\nSHORT ANSWER MODE: This is a simple question. Answer in exactly one short, direct sentence, ideally 5-12 words. Do not add an introduction, bullet list, examples, extra facts, or a follow-up question. Keep the whole reply under 60 characters when possible." or "\n\nDETAILED ANSWER MODE: Provide the complete explanation needed, organized clearly, without padding.")
+            .. (needsWebSearch and "\n\nWEB SEARCH REQUIRED: Search the web before answering. For this simple question, give only the main finding in one short sentence; include a brief source name only if it fits." or "")
             .. (needsCode and "\n\nMATH/CODE EXECUTION: Use code_interpreter to calculate or verify the result, then explain the method in plain language." or "")
             .. (isNaughty and "\n\nNAUGHTY-LIST MODE: Keep the reply silly or evasive only for harmless topics. Do not mislead about serious real-world matters." or "")
             .. (awarenessContext and "\n\nLIVE GAME CONTEXT (only use relevant details):\n" .. awarenessContext or "")
@@ -1547,8 +1603,8 @@ If this player is on the naughty list, respond in a harmlessly cheeky way for li
     local answerParts = {}
     -- More room for GPT-OSS to finish the final message, with at most one
     -- continuation so a single question does not generate a burst of requests.
-    local maxContinuations = isQuickPing and 0 or 1
-    local tokenBudget = isQuickPing and 96 or ((needsWebSearch or needsCode) and 1800 or 1400)
+    local maxContinuations = isSimpleQuestion and 0 or 1
+    local tokenBudget = isSimpleQuestion and 96 or ((needsWebSearch or needsCode) and 1800 or 1400)
     for attempt = 1, maxContinuations + 1 do
         local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget, requestOptions)
         AI_FUNCTIONS.Append(answerParts, part)
@@ -1561,6 +1617,9 @@ If this player is on the naughty list, respond in a harmlessly cheeky way for li
     end
 
     local finalAnswer = AI_FUNCTIONS.Trim(table.concat(answerParts, " "))
+    if isSimpleQuestion then
+        return AI_FUNCTIONS.CompactSimpleAnswer(finalAnswer)
+    end
     if requestModel ~= MODEL and (needsWebSearch or needsCode) then
         finalAnswer = "(Used GPT-OSS 20B for its built-in web/math tool.)\n" .. finalAnswer
     end
