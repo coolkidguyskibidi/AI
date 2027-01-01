@@ -664,6 +664,7 @@ local activeGroqPanel = nil
 local activeGroqLauncher = nil
 local activeGroqResetOverlay = nil
 local activeGroqSetOutput = nil
+local economyModeEnabled = true
 local fullbrightActive = false
 local fullbrightOriginal = nil
 local requestedCommandTimers = {}
@@ -1562,7 +1563,7 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     local requestModel = MODEL
     -- Economy routing: simple replies use the existing low-cost 8B option.
     -- Respect the selected model for detailed answers and all tool-assisted requests.
-    if isSimpleQuestion and not needsWebSearch and not needsCode then
+    if economyModeEnabled and isSimpleQuestion and not needsWebSearch and not needsCode then
         requestModel = "llama-3.1-8b-instant"
     end
     local supportsGroqBuiltinTools = requestModel == "openai/gpt-oss-20b" or requestModel == "openai/gpt-oss-120b"
@@ -5340,7 +5341,7 @@ AI_FUNCTIONS.GetGuiParent = function()
     return parent
 end
 
-AI_FUNCTIONS.CreateModelPicker = function(parent, name, initialModel, position, size, zIndex)
+AI_FUNCTIONS.CreateModelPicker = function(parent, name, initialModel, position, size, zIndex, onChanged)
     local selected = IsKnownGroqModel(initialModel) and initialModel or MODEL
     local button = Instance.new("TextButton")
     button.Name = name or "ModelSelector"
@@ -5359,6 +5360,9 @@ AI_FUNCTIONS.CreateModelPicker = function(parent, name, initialModel, position, 
     button.MouseButton1Click:Connect(function()
         selected = NextGroqModel(selected)
         button.Text = GetGroqModelLabel(selected) .. "  ▼"
+        if type(onChanged) == "function" then
+            pcall(onChanged, selected)
+        end
     end)
     return function() return selected end, button
 end
@@ -5675,212 +5679,526 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.Parent = parent
 
+    local camera = Workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize or Vector2.new(900, 600)
+    local panelWidth = math.max(320, math.min(1360, viewport.X - 20))
+    local panelHeight = math.max(260, math.min(780, viewport.Y - 20))
+    local wideLayout = panelWidth >= 760
+
+    -- Square floating launcher, styled to match the purple dashboard reference.
     local launcher = Instance.new("TextButton")
     launcher.Name = "GroqMenuButton"
-    launcher.Position = UDim2.new(0, 12, 0, 70)
-    launcher.Size = UDim2.new(0, 50, 0, 50)
-    launcher.BackgroundColor3 = Color3.fromRGB(43, 104, 176)
+    launcher.Position = UDim2.new(0, 16, 0, 82)
+    launcher.Size = UDim2.fromOffset(56, 56)
+    launcher.BackgroundColor3 = Color3.fromRGB(64, 34, 145)
     launcher.BorderSizePixel = 0
-    launcher.Font = Enum.Font.GothamBold
-    launcher.Text = "AI"
-    launcher.TextColor3 = Color3.new(1, 1, 1)
-    launcher.TextSize = 16
+    launcher.Font = Enum.Font.GothamBlack
+    launcher.Text = "✦\nAI"
+    launcher.TextColor3 = Color3.fromRGB(255, 255, 255)
+    launcher.TextSize = 17
+    launcher.TextWrapped = true
     launcher.AutoButtonColor = true
     launcher.Parent = gui
     activeGroqLauncher = launcher
-    local launcherCorner = Instance.new("UICorner") launcherCorner.CornerRadius = UDim.new(0, 10) launcherCorner.Parent = launcher
+    local launcherCorner = Instance.new("UICorner")
+    launcherCorner.CornerRadius = UDim.new(0, 12)
+    launcherCorner.Parent = launcher
+    local launcherGradient = Instance.new("UIGradient")
+    launcherGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(122, 49, 255)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 26, 104))
+    })
+    launcherGradient.Rotation = 35
+    launcherGradient.Parent = launcher
     local launcherStroke = Instance.new("UIStroke")
-    launcherStroke.Color = Color3.fromRGB(128, 180, 235)
-    launcherStroke.Thickness = 1.5
+    launcherStroke.Color = Color3.fromRGB(174, 119, 255)
+    launcherStroke.Thickness = 2
     launcherStroke.Parent = launcher
 
-    -- Medium-size panel starts hidden; it only appears after the startup key step
-    -- and only when the player taps the top-left launcher.
+    -- Main dashboard panel.
     local panel = Instance.new("Frame")
     panel.Name = "GroqPanel"
     panel.AnchorPoint = Vector2.new(0.5, 0.5)
     panel.Position = UDim2.new(0.5, 0, 0.5, 0)
-    local camera = Workspace.CurrentCamera
-    local viewport = camera and camera.ViewportSize or Vector2.new(360, 640)
-    local panelWidth = math.max(270, math.min(360, viewport.X - 20))
-    local panelHeight = math.max(320, math.min(420, viewport.Y - 20))
     panel.Size = UDim2.fromOffset(panelWidth, panelHeight)
-    local sizeConstraint = Instance.new("UISizeConstraint")
-    sizeConstraint.MinSize = Vector2.new(270, 320)
-    sizeConstraint.MaxSize = Vector2.new(360, 420)
-    sizeConstraint.Parent = panel
-    panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
+    panel.BackgroundColor3 = Color3.fromRGB(13, 10, 34)
     panel.BorderSizePixel = 0
     panel.Visible = false
     panel.Parent = gui
     activeGroqPanel = panel
-    local panelCorner = Instance.new("UICorner") panelCorner.CornerRadius = UDim.new(0, 14) panelCorner.Parent = panel
-    local panelStroke = Instance.new("UIStroke") panelStroke.Color = Color3.fromRGB(75, 85, 105) panelStroke.Parent = panel
+    local panelCorner = Instance.new("UICorner")
+    panelCorner.CornerRadius = UDim.new(0, 18)
+    panelCorner.Parent = panel
+    local panelStroke = Instance.new("UIStroke")
+    panelStroke.Color = Color3.fromRGB(134, 73, 255)
+    panelStroke.Thickness = 2
+    panelStroke.Parent = panel
+    local panelGradient = Instance.new("UIGradient")
+    panelGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(24, 15, 64)),
+        ColorSequenceKeypoint.new(0.55, Color3.fromRGB(13, 13, 38)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 9, 27))
+    })
+    panelGradient.Rotation = 15
+    panelGradient.Parent = panel
 
+    -- Dashboard header.
     local header = Instance.new("Frame")
-    header.Name = "DragHeader"
-    header.Size = UDim2.new(1, 0, 0, 36)
-    header.BackgroundColor3 = Color3.fromRGB(31, 44, 63)
+    header.Name = "DashboardHeader"
+    header.Size = UDim2.new(1, 0, 0, 52)
+    header.BackgroundColor3 = Color3.fromRGB(28, 16, 77)
     header.BorderSizePixel = 0
     header.Parent = panel
-    local headerCorner = Instance.new("UICorner") headerCorner.CornerRadius = UDim.new(0, 12) headerCorner.Parent = header
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 16)
+    headerCorner.Parent = header
+    local headerGradient = Instance.new("UIGradient")
+    headerGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(68, 31, 164)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 15, 57))
+    })
+    headerGradient.Rotation = 0
+    headerGradient.Parent = header
+
+    local logo = Instance.new("TextLabel")
+    logo.BackgroundColor3 = Color3.fromRGB(87, 44, 197)
+    logo.Position = UDim2.new(0, 10, 0, 7)
+    logo.Size = UDim2.fromOffset(38, 38)
+    logo.Font = Enum.Font.GothamBlack
+    logo.Text = "AI"
+    logo.TextColor3 = Color3.new(1, 1, 1)
+    logo.TextSize = 16
+    logo.Parent = header
+    local logoCorner = Instance.new("UICorner")
+    logoCorner.CornerRadius = UDim.new(0, 11)
+    logoCorner.Parent = logo
 
     local title = Instance.new("TextLabel")
     title.BackgroundTransparency = 1
-    title.Position = UDim2.new(0, 10, 0, 0)
-    title.Size = UDim2.new(1, -126, 1, 0)
-    title.Font = Enum.Font.GothamBold
-    title.Text = "GROQ AI MENU"
-    title.TextColor3 = Color3.fromRGB(245, 247, 250)
-    title.TextSize = 13
+    title.Position = UDim2.new(0, 56, 0, 4)
+    title.Size = UDim2.new(0, wideLayout and 250 or 110, 0, 24)
+    title.Font = Enum.Font.GothamBlack
+    title.Text = "Roblox AI"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextSize = wideLayout and 20 or 14
     title.TextXAlignment = Enum.TextXAlignment.Left
     title.Parent = header
 
+    local subtitle = Instance.new("TextLabel")
+    subtitle.BackgroundTransparency = 1
+    subtitle.Position = UDim2.new(0, 57, 0, 27)
+    subtitle.Size = UDim2.new(0, wideLayout and 260 or 115, 0, 16)
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.Text = wideLayout and "Your Personal Helper Friend!" or "Your AI Helper"
+    subtitle.TextColor3 = Color3.fromRGB(204, 189, 255)
+    subtitle.TextSize = wideLayout and 10 or 8
+    subtitle.TextXAlignment = Enum.TextXAlignment.Left
+    subtitle.Parent = header
+
+    local status = Instance.new("TextLabel")
+    status.BackgroundTransparency = 1
+    status.AnchorPoint = Vector2.new(1, 0.5)
+    status.Position = UDim2.new(1, wideLayout and -235 or -160, 0.5, 0)
+    status.Size = UDim2.fromOffset(wideLayout and 95 or 64, 24)
+    status.Font = Enum.Font.GothamBold
+    status.Text = "● ONLINE"
+    status.Visible = wideLayout
+    status.TextColor3 = Color3.fromRGB(105, 255, 157)
+    status.TextSize = wideLayout and 11 or 8
+    status.TextXAlignment = Enum.TextXAlignment.Right
+    status.Parent = header
+
     local resetButton = Instance.new("TextButton")
     resetButton.Name = "ResetKey"
-    resetButton.Position = UDim2.new(1, -96, 0, 5)
-    resetButton.Size = UDim2.new(0, 58, 0, 24)
-    resetButton.BackgroundColor3 = Color3.fromRGB(91, 103, 128)
+    resetButton.AnchorPoint = Vector2.new(1, 0.5)
+    resetButton.Position = UDim2.new(1, wideLayout and -112 or -84, 0.5, 0)
+    resetButton.Size = UDim2.fromOffset(wideLayout and 88 or 66, 27)
+    resetButton.BackgroundColor3 = Color3.fromRGB(54, 70, 179)
     resetButton.BorderSizePixel = 0
     resetButton.Font = Enum.Font.GothamBold
-    resetButton.Text = "RESET KEY"
+    resetButton.Text = wideLayout and "RESET KEY" or "KEY"
     resetButton.TextColor3 = Color3.new(1, 1, 1)
-    resetButton.TextSize = 9
+    resetButton.TextSize = wideLayout and 9 or 8
     resetButton.Parent = header
-    local resetCorner = Instance.new("UICorner") resetCorner.CornerRadius = UDim.new(0, 6) resetCorner.Parent = resetButton
+    local resetCorner = Instance.new("UICorner")
+    resetCorner.CornerRadius = UDim.new(0, 7)
+    resetCorner.Parent = resetButton
+
+    local minimizeButton = Instance.new("TextButton")
+    minimizeButton.Name = "Minimize"
+    minimizeButton.AnchorPoint = Vector2.new(1, 0.5)
+    minimizeButton.Position = UDim2.new(1, -44, 0.5, 0)
+    minimizeButton.Size = UDim2.fromOffset(25, 25)
+    minimizeButton.BackgroundColor3 = Color3.fromRGB(36, 30, 91)
+    minimizeButton.BorderSizePixel = 0
+    minimizeButton.Font = Enum.Font.GothamBold
+    minimizeButton.Text = "–"
+    minimizeButton.TextColor3 = Color3.new(1, 1, 1)
+    minimizeButton.TextSize = 16
+    minimizeButton.Parent = header
+    local minCorner = Instance.new("UICorner")
+    minCorner.CornerRadius = UDim.new(0, 7)
+    minCorner.Parent = minimizeButton
 
     local closeButton = Instance.new("TextButton")
     closeButton.Name = "Close"
-    closeButton.Position = UDim2.new(1, -32, 0, 5)
-    closeButton.Size = UDim2.new(0, 24, 0, 24)
-    closeButton.BackgroundColor3 = Color3.fromRGB(145, 62, 70)
+    closeButton.AnchorPoint = Vector2.new(1, 0.5)
+    closeButton.Position = UDim2.new(1, -10, 0.5, 0)
+    closeButton.Size = UDim2.fromOffset(25, 25)
+    closeButton.BackgroundColor3 = Color3.fromRGB(142, 43, 85)
     closeButton.BorderSizePixel = 0
     closeButton.Font = Enum.Font.GothamBold
     closeButton.Text = "X"
     closeButton.TextColor3 = Color3.new(1, 1, 1)
     closeButton.TextSize = 12
     closeButton.Parent = header
-    local closeCorner = Instance.new("UICorner") closeCorner.CornerRadius = UDim.new(0, 6) closeCorner.Parent = closeButton
+    local closeCorner = Instance.new("UICorner")
+    closeCorner.CornerRadius = UDim.new(0, 7)
+    closeCorner.Parent = closeButton
 
-    local hint = Instance.new("TextLabel")
-    hint.BackgroundTransparency = 1
-    hint.Position = UDim2.new(0, 12, 0, 39)
-    hint.Size = UDim2.new(1, -24, 0, 18)
-    hint.Font = Enum.Font.Gotham
-    hint.Text = "Private AI • Separate command sections • Economy mode ON"
-    hint.TextColor3 = Color3.fromRGB(165, 178, 198)
-    hint.TextSize = 9
-    hint.TextWrapped = true
-    hint.TextXAlignment = Enum.TextXAlignment.Left
-    hint.Parent = panel
+    -- Layout measurements change for portrait / narrow screens.
+    local headerBottom = 58
+    local leftWidth = wideLayout and 122 or 0
+    local rightWidth = wideLayout and 164 or 0
+    local sideX = 10
+    local centerX = wideLayout and (sideX + leftWidth + 10) or 10
+    local rightX = panelWidth - rightWidth - 10
+    local centerWidth = wideLayout and (rightX - centerX - 10) or (panelWidth - 20)
+
+    -- Left navigation rail (dashboard layout).
+    local categoryList = {"ALL", "GENERAL", "PLAYER", "CHARACTER", "VISUAL", "WORLD", "SERVER", "AI", "UTILITY", "PERMISSIONS"}
+    local categoryTitles = {
+        ALL = "All Commands", GENERAL = "General", PLAYER = "Player",
+        CHARACTER = "Character", VISUAL = "Visual", WORLD = "World",
+        SERVER = "Server", AI = "AI", UTILITY = "Utility", PERMISSIONS = "Permissions"
+    }
+    local categoryColors = {
+        GENERAL = Color3.fromRGB(37, 178, 255),
+        PLAYER = Color3.fromRGB(58, 226, 133),
+        CHARACTER = Color3.fromRGB(177, 79, 255),
+        VISUAL = Color3.fromRGB(255, 202, 55),
+        WORLD = Color3.fromRGB(63, 225, 142),
+        SERVER = Color3.fromRGB(255, 133, 68),
+        AI = Color3.fromRGB(35, 216, 226),
+        UTILITY = Color3.fromRGB(240, 79, 190),
+        PERMISSIONS = Color3.fromRGB(157, 77, 255),
+        ALL = Color3.fromRGB(171, 118, 255)
+    }
+    local activeCategory = "ALL"
+    local navButtons = {}
+
+    if wideLayout then
+        local navFrame = Instance.new("Frame")
+        navFrame.Name = "CategorySidebar"
+        navFrame.Position = UDim2.new(0, sideX, 0, headerBottom)
+        navFrame.Size = UDim2.new(0, leftWidth, 1, -headerBottom - 10)
+        navFrame.BackgroundColor3 = Color3.fromRGB(18, 14, 50)
+        navFrame.BorderSizePixel = 0
+        navFrame.Parent = panel
+        local navCorner = Instance.new("UICorner")
+        navCorner.CornerRadius = UDim.new(0, 11)
+        navCorner.Parent = navFrame
+
+        local navHeader = Instance.new("TextLabel")
+        navHeader.BackgroundTransparency = 1
+        navHeader.Position = UDim2.new(0, 9, 0, 6)
+        navHeader.Size = UDim2.new(1, -18, 0, 18)
+        navHeader.Font = Enum.Font.GothamBold
+        navHeader.Text = "COMMANDS"
+        navHeader.TextColor3 = Color3.fromRGB(194, 180, 255)
+        navHeader.TextSize = 9
+        navHeader.TextXAlignment = Enum.TextXAlignment.Left
+        navHeader.Parent = navFrame
+
+        local navScroll = Instance.new("ScrollingFrame")
+        navScroll.Name = "CategoryNavigation"
+        navScroll.Position = UDim2.new(0, 5, 0, 28)
+        navScroll.Size = UDim2.new(1, -10, 1, -34)
+        navScroll.BackgroundTransparency = 1
+        navScroll.BorderSizePixel = 0
+        navScroll.ScrollBarThickness = 2
+        navScroll.CanvasSize = UDim2.new(0, 0, 0, #categoryList * 32)
+        navScroll.Parent = navFrame
+
+        for index, category in ipairs(categoryList) do
+            local nav = Instance.new("TextButton")
+            nav.Name = "Nav" .. category
+            nav.Position = UDim2.new(0, 0, 0, (index - 1) * 32)
+            nav.Size = UDim2.new(1, 0, 0, 28)
+            nav.BackgroundColor3 = category == "ALL" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
+            nav.BorderSizePixel = 0
+            nav.Font = Enum.Font.GothamSemibold
+            nav.Text = (category == "ALL" and "▦  " or "•  ") .. categoryTitles[category]
+            nav.TextColor3 = Color3.fromRGB(239, 236, 255)
+            nav.TextSize = 9
+            nav.TextXAlignment = Enum.TextXAlignment.Left
+            nav.Parent = navScroll
+            local navPad = Instance.new("UIPadding")
+            navPad.PaddingLeft = UDim.new(0, 7)
+            navPad.Parent = nav
+            local navCorner2 = Instance.new("UICorner")
+            navCorner2.CornerRadius = UDim.new(0, 6)
+            navCorner2.Parent = nav
+            navButtons[category] = nav
+        end
+    end
+
+    -- Center command area.
+    local searchBox = Instance.new("TextBox")
+    searchBox.Name = "CommandSearch"
+    searchBox.Position = UDim2.new(0, centerX, 0, headerBottom)
+    searchBox.Size = UDim2.new(0, centerWidth, 0, 27)
+    searchBox.BackgroundColor3 = Color3.fromRGB(25, 20, 63)
+    searchBox.BorderSizePixel = 0
+    searchBox.ClearTextOnFocus = false
+    searchBox.Font = Enum.Font.Gotham
+    searchBox.PlaceholderText = "⌕  Search commands..."
+    searchBox.Text = ""
+    searchBox.TextColor3 = Color3.fromRGB(248, 246, 255)
+    searchBox.PlaceholderColor3 = Color3.fromRGB(151, 141, 190)
+    searchBox.TextSize = 10
+    searchBox.Parent = panel
+    local searchCorner = Instance.new("UICorner")
+    searchCorner.CornerRadius = UDim.new(0, 8)
+    searchCorner.Parent = searchBox
+    local searchStroke = Instance.new("UIStroke")
+    searchStroke.Color = Color3.fromRGB(80, 57, 153)
+    searchStroke.Parent = searchBox
+    local searchPadding = Instance.new("UIPadding")
+    searchPadding.PaddingLeft = UDim.new(0, 9)
+    searchPadding.Parent = searchBox
+
+    -- In compact portrait mode, category tabs replace the left navigation rail.
+    local compactTabs = nil
+    if not wideLayout then
+        compactTabs = Instance.new("ScrollingFrame")
+        compactTabs.Name = "CategoryTabs"
+        compactTabs.Position = UDim2.new(0, 10, 0, headerBottom + 31)
+        compactTabs.Size = UDim2.new(1, -20, 0, 27)
+        compactTabs.BackgroundTransparency = 1
+        compactTabs.BorderSizePixel = 0
+        compactTabs.ScrollBarThickness = 0
+        compactTabs.ScrollingDirection = Enum.ScrollingDirection.X
+        compactTabs.AutomaticCanvasSize = Enum.AutomaticSize.X
+        compactTabs.CanvasSize = UDim2.new(0, 0, 0, 0)
+        compactTabs.Parent = panel
+        local tabLayout = Instance.new("UIListLayout")
+        tabLayout.FillDirection = Enum.FillDirection.Horizontal
+        tabLayout.Padding = UDim.new(0, 4)
+        tabLayout.Parent = compactTabs
+        for _, category in ipairs(categoryList) do
+            local tab = Instance.new("TextButton")
+            tab.Name = "Tab" .. category
+            tab.Size = UDim2.new(0, category == "PERMISSIONS" and 80 or 66, 0, 24)
+            tab.BackgroundColor3 = category == "ALL" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
+            tab.BorderSizePixel = 0
+            tab.Font = Enum.Font.GothamBold
+            tab.Text = categoryTitles[category]
+            tab.TextColor3 = Color3.fromRGB(241, 237, 255)
+            tab.TextSize = 8
+            tab.Parent = compactTabs
+            local tc = Instance.new("UICorner")
+            tc.CornerRadius = UDim.new(0, 6)
+            tc.Parent = tab
+            navButtons[category] = tab
+        end
+    end
+
+    local topContentY = wideLayout and (headerBottom + 34) or (headerBottom + 63)
+    local footerInputY = panelHeight - (wideLayout and 104 or 145)
+    local footerOutputY = panelHeight - (wideLayout and 62 or 72)
+    local contentHeight = math.max(48, footerInputY - topContentY - 7)
+
+    local commandScroll = Instance.new("ScrollingFrame")
+    commandScroll.Name = "CommandCards"
+    commandScroll.Position = UDim2.new(0, centerX, 0, topContentY)
+    commandScroll.Size = UDim2.new(0, centerWidth, 0, contentHeight)
+    commandScroll.BackgroundTransparency = 1
+    commandScroll.BorderSizePixel = 0
+    commandScroll.ScrollBarThickness = 3
+    commandScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    commandScroll.Parent = panel
+
+    local function makeSmallLabel(parentObject, name, position, size, textValue, textColor, textSize, bold)
+        local label = Instance.new("TextLabel")
+        label.Name = name
+        label.BackgroundTransparency = 1
+        label.Position = position
+        label.Size = size
+        label.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+        label.Text = textValue
+        label.TextColor3 = textColor
+        label.TextSize = textSize
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = parentObject
+        return label
+    end
 
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
-    inputBox.Position = UDim2.new(0, 12, 0, 59)
-    inputBox.Size = UDim2.new(1, -24, 0, 44)
-    inputBox.BackgroundColor3 = Color3.fromRGB(32, 39, 52)
+    inputBox.Position = UDim2.new(0, centerX, 0, footerInputY)
+    inputBox.Size = UDim2.new(0, math.max(120, centerWidth - 100), 0, 34)
+    inputBox.BackgroundColor3 = Color3.fromRGB(23, 19, 58)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
-    inputBox.MultiLine = true
-    inputBox.TextWrapped = true
-    inputBox.TextXAlignment = Enum.TextXAlignment.Left
-    inputBox.TextYAlignment = Enum.TextYAlignment.Center
     inputBox.Font = Enum.Font.Gotham
-    inputBox.PlaceholderText = "Ask Groq or enter /ai command..."
+    inputBox.PlaceholderText = "Ask AI or enter a command..."
     inputBox.Text = ""
-    inputBox.TextColor3 = Color3.fromRGB(245, 247, 250)
-    inputBox.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
-    inputBox.TextSize = 11
+    inputBox.TextColor3 = Color3.fromRGB(246, 243, 255)
+    inputBox.PlaceholderColor3 = Color3.fromRGB(143, 133, 179)
+    inputBox.TextSize = 10
     inputBox.Parent = panel
-    local inputCorner = Instance.new("UICorner") inputCorner.CornerRadius = UDim.new(0, 8) inputCorner.Parent = inputBox
-    local inputStroke = Instance.new("UIStroke") inputStroke.Color = Color3.fromRGB(63, 82, 111) inputStroke.Parent = inputBox
-    local inputPadding = Instance.new("UIPadding") inputPadding.PaddingLeft = UDim.new(0, 9) inputPadding.PaddingRight = UDim.new(0, 9) inputPadding.Parent = inputBox
+    local inputCorner = Instance.new("UICorner")
+    inputCorner.CornerRadius = UDim.new(0, 8)
+    inputCorner.Parent = inputBox
+    local inputPad = Instance.new("UIPadding")
+    inputPad.PaddingLeft = UDim.new(0, 9)
+    inputPad.Parent = inputBox
+    local inputStroke = Instance.new("UIStroke")
+    inputStroke.Color = Color3.fromRGB(76, 54, 146)
+    inputStroke.Parent = inputBox
 
-    local function makeButton(name, text, x, width, color)
-        local button = Instance.new("TextButton")
-        button.Name = name
-        button.Position = UDim2.new(x, 12, 0, 109)
-        button.Size = UDim2.new(width, -18, 0, 27)
-        button.BackgroundColor3 = color
-        button.BorderSizePixel = 0
-        button.Font = Enum.Font.GothamBold
-        button.Text = text
-        button.TextColor3 = Color3.new(1, 1, 1)
-        button.TextSize = 9
-        button.Parent = panel
-        local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 7) c.Parent = button
-        return button
+    local outputFrame = Instance.new("ScrollingFrame")
+    outputFrame.Name = "Response"
+    outputFrame.Position = UDim2.new(0, centerX, 0, footerOutputY)
+    outputFrame.Size = UDim2.new(0, centerWidth, 0, math.max(32, panelHeight - footerOutputY - 10))
+    outputFrame.BackgroundColor3 = Color3.fromRGB(20, 17, 48)
+    outputFrame.BorderSizePixel = 0
+    outputFrame.ScrollBarThickness = 3
+    outputFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    outputFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    outputFrame.Parent = panel
+    local outputCorner = Instance.new("UICorner")
+    outputCorner.CornerRadius = UDim.new(0, 8)
+    outputCorner.Parent = outputFrame
+    local outputPad = Instance.new("UIPadding")
+    outputPad.PaddingLeft = UDim.new(0, 8)
+    outputPad.PaddingRight = UDim.new(0, 8)
+    outputPad.PaddingTop = UDim.new(0, 5)
+    outputPad.PaddingBottom = UDim.new(0, 5)
+    outputPad.Parent = outputFrame
+
+    local outputLabel = Instance.new("TextLabel")
+    outputLabel.Name = "ResponseText"
+    outputLabel.BackgroundTransparency = 1
+    outputLabel.Size = UDim2.new(1, -4, 0, 0)
+    outputLabel.AutomaticSize = Enum.AutomaticSize.Y
+    outputLabel.Font = Enum.Font.Gotham
+    outputLabel.Text = "Welcome! Choose a command section or ask Groq a question."
+    outputLabel.TextColor3 = Color3.fromRGB(235, 229, 255)
+    outputLabel.TextSize = 10
+    outputLabel.TextWrapped = true
+    outputLabel.TextXAlignment = Enum.TextXAlignment.Left
+    outputLabel.TextYAlignment = Enum.TextYAlignment.Top
+    outputLabel.Parent = outputFrame
+
+    local askButton = nil
+    local outputRevision = 0
+    local busy = false
+    local function setOutput(value)
+        outputRevision = outputRevision + 1
+        outputLabel.Text = tostring(value or "")
+        task.defer(function()
+            outputFrame.CanvasPosition = Vector2.new(0, math.max(0, outputFrame.AbsoluteCanvasSize.Y - outputFrame.AbsoluteSize.Y))
+        end)
     end
-    local askButton = makeButton("AskGroq", "ASK GROQ", 0, 0.5, Color3.fromRGB(38, 126, 91))
-    local commandButton = makeButton("RunAICommand", "RUN COMMAND", 0.5, 0.5, Color3.fromRGB(48, 91, 150))
+    activeGroqSetOutput = setOutput
 
-    local sectionTitle = Instance.new("TextLabel")
-    sectionTitle.Name = "SectionTitle"
-    sectionTitle.BackgroundTransparency = 1
-    sectionTitle.Position = UDim2.new(0, 12, 0, 141)
-    sectionTitle.Size = UDim2.new(1, -24, 0, 14)
-    sectionTitle.Font = Enum.Font.GothamBold
-    sectionTitle.Text = "COMMAND SECTIONS"
-    sectionTitle.TextColor3 = Color3.fromRGB(190, 205, 224)
-    sectionTitle.TextSize = 9
-    sectionTitle.TextXAlignment = Enum.TextXAlignment.Left
-    sectionTitle.Parent = panel
+    local function runQuestion(question)
+        local clean = AI_FUNCTIONS.Trim(question)
+        if clean == "" then
+            setOutput("Type a question first.")
+            return
+        end
+        if busy then return end
+        busy = true
+        askButton.Text = "THINKING..."
+        setOutput("Thinking... Your answer will appear here.")
+        local queued = AI_FUNCTIONS.QueueQuestion(clean, LocalPlayer, function(answer, errorMessage)
+            busy = false
+            askButton.Text = "ASK AI"
+            setOutput(answer or errorMessage or "Groq did not return an answer.")
+        end)
+        if not queued then
+            busy = false
+            askButton.Text = "ASK AI"
+        end
+    end
 
-    local categoryScroll = Instance.new("ScrollingFrame")
-    categoryScroll.Name = "CategoryTabs"
-    categoryScroll.Position = UDim2.new(0, 12, 0, 158)
-    categoryScroll.Size = UDim2.new(1, -24, 0, 27)
-    categoryScroll.BackgroundTransparency = 1
-    categoryScroll.BorderSizePixel = 0
-    categoryScroll.ScrollBarThickness = 0
-    categoryScroll.ScrollingDirection = Enum.ScrollingDirection.X
-    categoryScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
-    categoryScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-    categoryScroll.Parent = panel
+    local quickSpecs
+    local function runCommand(commandText)
+        local raw = AI_FUNCTIONS.Trim(commandText)
+        if raw == "" then
+            setOutput("Enter a command or type a question.")
+            return
+        end
+        if busy then return end
 
-    local categoryLayout = Instance.new("UIListLayout")
-    categoryLayout.FillDirection = Enum.FillDirection.Horizontal
-    categoryLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    categoryLayout.Padding = UDim.new(0, 5)
-    categoryLayout.Parent = categoryScroll
+        local base = AI_COMMAND_PREFIX .. "ai"
+        local lowerRaw = AI_FUNCTIONS.SafeLower(raw)
+        local lowerBase = AI_FUNCTIONS.SafeLower(base)
+        local args = raw
+        if lowerRaw:sub(1, #lowerBase) == lowerBase then
+            args = AI_FUNCTIONS.Trim(raw:sub(#base + 1))
+        elseif lowerRaw:sub(1, 3) == "ai " then
+            args = AI_FUNCTIONS.Trim(raw:sub(4))
+        end
 
-    local categories = {"ALL", "GENERAL", "PLAYER", "CHARACTER", "VISUAL", "WORLD", "SERVER", "AI", "UTILITY", "PERMISSIONS"}
-    local selectedCategory = "GENERAL"
-    local categoryButtons = {}
+        local lowerArgs = AI_FUNCTIONS.SafeLower(args)
+        local isAnnounce = lowerArgs:match("^announce%s+.+$") ~= nil
+        local catalogCommand = false
+        for _, spec in ipairs(quickSpecs) do
+            local commandName = AI_FUNCTIONS.SafeLower(spec[2])
+            if lowerArgs == commandName or lowerArgs:sub(1, #commandName + 1) == commandName .. " " then
+                catalogCommand = true
+                break
+            end
+        end
+        local isCommand = isAnnounce or catalogCommand
+            or lowerArgs == "info" or lowerArgs == "help" or lowerArgs == "commands"
+            or lowerArgs == "alltools" or lowerArgs == "everyone tools"
+            or lowerArgs == "nearby" or lowerArgs == "surroundings"
+            or AI_FUNCTIONS.IsRestrictedCommand(args)
+            or AI_FUNCTIONS.IsOwnerOnlyCommand(args)
 
-    local quickSearch = Instance.new("TextBox")
-    quickSearch.Name = "QuickActionSearch"
-    quickSearch.Position = UDim2.new(0, 12, 0, 190)
-    quickSearch.Size = UDim2.new(1, -24, 0, 21)
-    quickSearch.BackgroundColor3 = Color3.fromRGB(32, 39, 52)
-    quickSearch.BorderSizePixel = 0
-    quickSearch.ClearTextOnFocus = false
-    quickSearch.Font = Enum.Font.Gotham
-    quickSearch.PlaceholderText = "Search in selected section..."
-    quickSearch.Text = ""
-    quickSearch.TextColor3 = Color3.fromRGB(245, 247, 250)
-    quickSearch.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
-    quickSearch.TextSize = 9
-    quickSearch.Parent = panel
-    local quickSearchCorner = Instance.new("UICorner") quickSearchCorner.CornerRadius = UDim.new(0, 7) quickSearchCorner.Parent = quickSearch
-    local quickSearchPadding = Instance.new("UIPadding") quickSearchPadding.PaddingLeft = UDim.new(0, 8) quickSearchPadding.Parent = quickSearch
+        if not isCommand then
+            runQuestion(args)
+            return
+        end
 
-    local quickScroll = Instance.new("ScrollingFrame")
-    quickScroll.Name = "QuickActions"
-    quickScroll.Position = UDim2.new(0, 12, 0, 216)
-    local quickListHeight = math.max(54, panelHeight - 306)
-    quickScroll.Size = UDim2.new(1, -24, 0, quickListHeight)
-    quickScroll.BackgroundColor3 = Color3.fromRGB(27, 33, 44)
-    quickScroll.BackgroundTransparency = 0.15
-    quickScroll.BorderSizePixel = 0
-    quickScroll.ScrollBarThickness = 3
-    quickScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-    quickScroll.Parent = panel
-    local quickScrollCorner = Instance.new("UICorner") quickScrollCorner.CornerRadius = UDim.new(0, 8) quickScrollCorner.Parent = quickScroll
-    local quickScrollPadding = Instance.new("UIPadding") quickScrollPadding.PaddingLeft = UDim.new(0, 5) quickScrollPadding.PaddingRight = UDim.new(0, 5) quickScrollPadding.PaddingTop = UDim.new(0, 5) quickScrollPadding.Parent = quickScroll
+        local fullCommand = base .. (args ~= "" and (" " .. args) or "")
+        local beforeRevision = outputRevision
+        AI_MENU_COMMAND_MODE = true
+        AI_MENU_COMMAND_SINK = setOutput
+        local ok, err = pcall(AI_FUNCTIONS.ProcessChat, LocalPlayer, fullCommand)
+        AI_MENU_COMMAND_MODE = false
+        AI_MENU_COMMAND_SINK = nil
 
-    local quickButtons = {}
-    local quickSpecs = {
+        if not ok then
+            setOutput("Command error: " .. tostring(err))
+        elseif isAnnounce then
+            setOutput("Announcement sent to public chat.")
+        elseif outputRevision == beforeRevision then
+            setOutput("Command started. Results and actions will appear here when available.")
+        end
+    end
+
+    local function executeQuickCommand(item)
+        if item.needsInput then
+            local extra = AI_FUNCTIONS.Trim(inputBox.Text)
+            if extra == "" then
+                setOutput("Enter a value in the question/command box for: /ai " .. item.command)
+                pcall(function() inputBox:CaptureFocus() end)
+                return
+            end
+            runCommand(item.command .. " " .. extra)
+        else
+            runCommand(item.command)
+        end
+    end
+
+    -- Use the existing command catalog; category tags are retained.
+    quickSpecs = {
         {"HELP", "help", false, "GENERAL"},
         {"COMMANDS", "commands", false, "GENERAL"},
         {"INFO", "info", false, "GENERAL"},
@@ -5992,296 +6310,445 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         {"GOAL [TEXT]", "goal", true, "AI"}
     }
 
-    local innerWidth = panelWidth - 34
-    local gap = 5
-    local buttonWidth = (innerWidth - gap * 2) / 3
-    local function RefreshQuickActions()
-        local filter = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(quickSearch.Text))
-        local visibleIndex = 0
-        for _, item in ipairs(quickButtons) do
-            local haystack = AI_FUNCTIONS.SafeLower(item.label .. " " .. item.command)
-            local categoryMatch = selectedCategory == "ALL" or item.category == selectedCategory
-            local searchMatch = filter == "" or haystack:find(filter, 1, true) ~= nil
-            local visible = categoryMatch and searchMatch
-            item.button.Visible = visible
-            if visible then
-                local row = math.floor(visibleIndex / 3)
-                local col = visibleIndex % 3
-                item.button.Position = UDim2.new(0, 5 + col * (buttonWidth + gap), 0, 5 + row * 25)
-                visibleIndex = visibleIndex + 1
+    local function clearCommandCards()
+        for _, child in ipairs(commandScroll:GetChildren()) do
+            if child:IsA("GuiObject") then child:Destroy() end
+        end
+    end
+
+    local function addCommandChip(parentObject, item, position, size, compact)
+        local chip = Instance.new("TextButton")
+        chip.Name = "Command_" .. item.command:gsub("%W", "_")
+        chip.Position = position
+        chip.Size = size
+        chip.BackgroundColor3 = Color3.fromRGB(46, 37, 89)
+        chip.BorderSizePixel = 0
+        chip.Font = Enum.Font.GothamSemibold
+        chip.Text = compact and ("/ai " .. item.command) or item.label
+        chip.TextColor3 = Color3.fromRGB(249, 246, 255)
+        chip.TextSize = compact and 8 or 9
+        chip.TextTruncate = Enum.TextTruncate.AtEnd
+        chip.Parent = parentObject
+        local chipCorner = Instance.new("UICorner")
+        chipCorner.CornerRadius = UDim.new(0, 6)
+        chipCorner.Parent = chip
+        chip.MouseButton1Click:Connect(function() executeQuickCommand(item) end)
+        return chip
+    end
+
+    local renderCategory
+    local setCategory
+    local function renderAllCategoryCards(filter)
+        local filteredCategories = {}
+        for _, category in ipairs(categoryList) do
+            if category ~= "ALL" then
+                local items = {}
+                for _, spec in ipairs(quickSpecs) do
+                    if spec[4] == category then
+                        local haystack = AI_FUNCTIONS.SafeLower(spec[1] .. " " .. spec[2])
+                        if filter == "" or haystack:find(filter, 1, true) then
+                            AI_FUNCTIONS.Append(items, {
+                                label = spec[1], command = spec[2],
+                                needsInput = spec[3] == true, category = spec[4]
+                            })
+                        end
+                    end
+                end
+                local categoryMatches = filter == "" or category:lower():find(filter, 1, true) ~= nil
+                if #items > 0 or categoryMatches then
+                    AI_FUNCTIONS.Append(filteredCategories, {name = category, items = items})
+                end
             end
         end
-        quickScroll.CanvasSize = UDim2.new(0, 0, 0, math.ceil(visibleIndex / 3) * 25 + 10)
-        quickScroll.CanvasPosition = Vector2.new(0, 0)
-        sectionTitle.Text = (selectedCategory == "ALL" and "ALL COMMANDS" or (selectedCategory .. " COMMANDS")) .. "  •  " .. tostring(visibleIndex)
-    end
 
-    local function SetCategory(category)
-        selectedCategory = category
-        for name, button in pairs(categoryButtons) do
-            button.BackgroundColor3 = name == selectedCategory and Color3.fromRGB(49, 112, 184) or Color3.fromRGB(48, 57, 73)
-            button.TextColor3 = name == selectedCategory and Color3.new(1, 1, 1) or Color3.fromRGB(195, 205, 220)
+        local gap = 7
+        local columns = wideLayout and 2 or 1
+        local cardWidth = (centerWidth - (columns - 1) * gap - 8) / columns
+        local cardHeight = wideLayout and 75 or 66
+        for index, group in ipairs(filteredCategories) do
+            local row = math.floor((index - 1) / columns)
+            local col = (index - 1) % columns
+            local card = Instance.new("Frame")
+            card.Name = "CategoryCard_" .. group.name
+            card.Position = UDim2.new(0, 4 + col * (cardWidth + gap), 0, 4 + row * (cardHeight + gap))
+            card.Size = UDim2.new(0, cardWidth, 0, cardHeight)
+            card.BackgroundColor3 = Color3.fromRGB(23, 21, 61)
+            card.BorderSizePixel = 0
+            card.Parent = commandScroll
+            local cardCorner = Instance.new("UICorner")
+            cardCorner.CornerRadius = UDim.new(0, 10)
+            cardCorner.Parent = card
+            local cardStroke = Instance.new("UIStroke")
+            cardStroke.Color = categoryColors[group.name] or Color3.fromRGB(99, 77, 163)
+            cardStroke.Transparency = 0.25
+            cardStroke.Parent = card
+
+            local heading = Instance.new("TextButton")
+            heading.BackgroundTransparency = 1
+            heading.Position = UDim2.new(0, 9, 0, 4)
+            heading.Size = UDim2.new(1, -16, 0, 20)
+            heading.Font = Enum.Font.GothamBold
+            heading.Text = group.name
+            heading.TextColor3 = categoryColors[group.name] or Color3.fromRGB(224, 212, 255)
+            heading.TextSize = 11
+            heading.TextXAlignment = Enum.TextXAlignment.Left
+            heading.Parent = card
+            heading.MouseButton1Click:Connect(function()
+                activeCategory = group.name
+                for name, button in pairs(navButtons) do
+                    button.BackgroundColor3 = name == activeCategory and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
+                end
+                renderCategory(group.name, filter)
+            end)
+
+            local desc = makeSmallLabel(card, "Description", UDim2.new(0, 9, 0, 24),
+                UDim2.new(1, -18, 0, 12), tostring(#group.items) .. " commands • tap a shortcut", Color3.fromRGB(170, 160, 206), 8, false)
+
+            local chipY = cardHeight - 25
+            local shown = math.min(3, #group.items)
+            for chipIndex = 1, shown do
+                local item = group.items[chipIndex]
+                local chipGap = 4
+                local chipWidth = (cardWidth - 18 - (shown - 1) * chipGap) / shown
+                addCommandChip(card, item,
+                    UDim2.new(0, 9 + (chipIndex - 1) * (chipWidth + chipGap), 0, chipY),
+                    UDim2.new(0, chipWidth, 0, 20), true)
+            end
         end
-        RefreshQuickActions()
+        local rows = math.ceil(#filteredCategories / columns)
+        commandScroll.CanvasSize = UDim2.new(0, 0, 0, rows * (cardHeight + gap) + 5)
     end
 
-    for index, category in ipairs(categories) do
-        local tab = Instance.new("TextButton")
-        tab.Name = "Category" .. category
-        tab.Size = UDim2.new(0, category == "PERMISSIONS" and 88 or (category == "CHARACTER" and 84 or 70), 0, 24)
-        tab.BackgroundColor3 = Color3.fromRGB(48, 57, 73)
-        tab.BorderSizePixel = 0
-        tab.Font = Enum.Font.GothamBold
-        tab.Text = category
-        tab.TextColor3 = Color3.fromRGB(195, 205, 220)
-        tab.TextSize = 8
-        tab.LayoutOrder = index
-        tab.Parent = categoryScroll
-        local tabCorner = Instance.new("UICorner") tabCorner.CornerRadius = UDim.new(0, 7) tabCorner.Parent = tab
-        categoryButtons[category] = tab
-        tab.MouseButton1Click:Connect(function() SetCategory(category) end)
+    renderCategory = function(category, filter)
+        clearCommandCards()
+        filter = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(filter or ""))
+        if category == "ALL" then
+            renderAllCategoryCards(filter)
+            return
+        end
+
+        local items = {}
+        for _, spec in ipairs(quickSpecs) do
+            if spec[4] == category then
+                local haystack = AI_FUNCTIONS.SafeLower(spec[1] .. " " .. spec[2])
+                if filter == "" or haystack:find(filter, 1, true) then
+                    AI_FUNCTIONS.Append(items, {
+                        label = spec[1], command = spec[2],
+                        needsInput = spec[3] == true, category = spec[4]
+                    })
+                end
+            end
+        end
+
+        local columns = wideLayout and 2 or 1
+        local gap = 6
+        local cardWidth = (centerWidth - 8 - gap * (columns - 1)) / columns
+        local cardHeight = 29
+        for index, item in ipairs(items) do
+            local row = math.floor((index - 1) / columns)
+            local col = (index - 1) % columns
+            local button = Instance.new("TextButton")
+            button.Name = "Command_" .. tostring(index)
+            button.Position = UDim2.new(0, 4 + col * (cardWidth + gap), 0, 4 + row * (cardHeight + gap))
+            button.Size = UDim2.new(0, cardWidth, 0, cardHeight)
+            button.BackgroundColor3 = Color3.fromRGB(34, 28, 79)
+            button.BorderSizePixel = 0
+            button.Font = Enum.Font.GothamSemibold
+            button.Text = item.label .. (item.needsInput and "   • needs input" or "")
+            button.TextColor3 = Color3.fromRGB(243, 239, 255)
+            button.TextSize = 9
+            button.TextXAlignment = Enum.TextXAlignment.Left
+            button.Parent = commandScroll
+            local pad = Instance.new("UIPadding")
+            pad.PaddingLeft = UDim.new(0, 9)
+            pad.Parent = button
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(0, 7)
+            corner.Parent = button
+            button.MouseButton1Click:Connect(function() executeQuickCommand(item) end)
+        end
+        local rows = math.ceil(#items / columns)
+        commandScroll.CanvasSize = UDim2.new(0, 0, 0, rows * (cardHeight + gap) + 6)
     end
 
-    for index, spec in ipairs(quickSpecs) do
-        local b = Instance.new("TextButton")
-        b.Name = "Quick" .. tostring(index)
-        b.Size = UDim2.new(0, buttonWidth, 0, 22)
-        b.BackgroundColor3 = Color3.fromRGB(44, 55, 73)
-        b.BorderSizePixel = 0
-        b.Font = Enum.Font.GothamBold
-        b.Text = spec[1]
-        b.TextColor3 = Color3.fromRGB(235, 241, 249)
-        b.TextSize = 8
-        b.AutoButtonColor = true
-        b.Parent = quickScroll
-        local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 6) c.Parent = b
-        quickButtons[#quickButtons + 1] = {
-            button = b,
-            label = spec[1],
-            command = spec[2],
-            needsInput = spec[3] == true,
-            category = spec[4]
-        }
+    setCategory = function(category)
+        activeCategory = category
+        for name, button in pairs(navButtons) do
+            local selected = name == activeCategory
+            button.BackgroundColor3 = selected and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
+            button.TextColor3 = selected and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(224, 218, 244)
+        end
+        renderCategory(activeCategory, searchBox.Text)
     end
-    quickSearch:GetPropertyChangedSignal("Text"):Connect(RefreshQuickActions)
-    SetCategory("GENERAL")
 
-    local responseTitle = Instance.new("TextLabel")
-    responseTitle.BackgroundTransparency = 1
-    local responseTitleY = 216 + quickListHeight + 5
-    responseTitle.Position = UDim2.new(0, 12, 0, responseTitleY)
-    responseTitle.Size = UDim2.new(1, -24, 0, 13)
-    responseTitle.Font = Enum.Font.GothamBold
-    responseTitle.Text = "GROQ RESPONSE"
-    responseTitle.TextColor3 = Color3.fromRGB(190, 205, 224)
-    responseTitle.TextSize = 9
-    responseTitle.TextXAlignment = Enum.TextXAlignment.Left
-    responseTitle.Parent = panel
+    for category, button in pairs(navButtons) do
+        button.MouseButton1Click:Connect(function() setCategory(category) end)
+    end
+    searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        renderCategory(activeCategory, searchBox.Text)
+    end)
+    setCategory("ALL")
 
-    local outputFrame = Instance.new("ScrollingFrame")
-    outputFrame.Name = "Response"
-    local responseY = responseTitleY + 16
-    outputFrame.Position = UDim2.new(0, 12, 0, responseY)
-    outputFrame.Size = UDim2.new(1, -24, 1, -(responseY + 10))
-    outputFrame.BackgroundColor3 = Color3.fromRGB(29, 35, 47)
-    outputFrame.BorderSizePixel = 0
-    outputFrame.ScrollBarThickness = 3
-    outputFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    outputFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-    outputFrame.Parent = panel
-    local outputCorner = Instance.new("UICorner") outputCorner.CornerRadius = UDim.new(0, 8) outputCorner.Parent = outputFrame
-    local outputPad = Instance.new("UIPadding") outputPad.PaddingLeft = UDim.new(0, 8) outputPad.PaddingRight = UDim.new(0, 8) outputPad.PaddingTop = UDim.new(0, 7) outputPad.PaddingBottom = UDim.new(0, 7) outputPad.Parent = outputFrame
+    -- Right-side Quick Info / Model / Economy panel, as in the mockup.
+    local rightPanel = nil
+    local modelButton = nil
+    local economyButton = nil
+    if wideLayout then
+        rightPanel = Instance.new("Frame")
+        rightPanel.Name = "QuickInfoPanel"
+        rightPanel.Position = UDim2.new(0, rightX, 0, headerBottom)
+        rightPanel.Size = UDim2.new(0, rightWidth, 1, -headerBottom - 10)
+        rightPanel.BackgroundColor3 = Color3.fromRGB(20, 15, 54)
+        rightPanel.BorderSizePixel = 0
+        rightPanel.Parent = panel
+        local rightCorner = Instance.new("UICorner")
+        rightCorner.CornerRadius = UDim.new(0, 11)
+        rightCorner.Parent = rightPanel
+        local rightStroke = Instance.new("UIStroke")
+        rightStroke.Color = Color3.fromRGB(92, 57, 178)
+        rightStroke.Transparency = 0.25
+        rightStroke.Parent = rightPanel
 
-    local outputLabel = Instance.new("TextLabel")
-    outputLabel.Name = "ResponseText"
-    outputLabel.BackgroundTransparency = 1
-    outputLabel.Size = UDim2.new(1, -4, 0, 0)
-    outputLabel.AutomaticSize = Enum.AutomaticSize.Y
-    outputLabel.Font = Enum.Font.Gotham
-    outputLabel.Text = "Ask a question to see the private answer here."
-    outputLabel.TextColor3 = Color3.fromRGB(225, 230, 239)
-    outputLabel.TextSize = 11
-    outputLabel.TextWrapped = true
-    outputLabel.TextXAlignment = Enum.TextXAlignment.Left
-    outputLabel.TextYAlignment = Enum.TextYAlignment.Top
-    outputLabel.Parent = outputFrame
+        local compactRight = panelHeight < 430
+        makeSmallLabel(rightPanel, "QuickInfoTitle", UDim2.new(0, 10, 0, 7), UDim2.new(1, -20, 0, 18),
+            "⚡ Quick Info", Color3.fromRGB(200, 144, 255), 11, true)
+        local quickInfoText = Instance.new("TextLabel")
+        quickInfoText.BackgroundTransparency = 1
+        quickInfoText.Position = UDim2.new(0, 10, 0, 29)
+        quickInfoText.Size = UDim2.new(1, -20, 0, compactRight and 55 or 94)
+        quickInfoText.Font = Enum.Font.Gotham
+        quickInfoText.Text = compactRight and "• Smarter AI\n• Web + Math\n• Less Credits" or "• Smarter AI\n• Web Search\n• Math Support\n• Less Credits\n• Short Answers"
+        quickInfoText.TextColor3 = Color3.fromRGB(224, 217, 245)
+        quickInfoText.TextSize = 9
+        quickInfoText.TextXAlignment = Enum.TextXAlignment.Left
+        quickInfoText.TextYAlignment = Enum.TextYAlignment.Top
+        quickInfoText.Parent = rightPanel
 
-    local outputRevision = 0
-    local busy = false
-    local function setOutput(value)
-        outputRevision = outputRevision + 1
-        outputLabel.Text = tostring(value or "")
-        task.defer(function()
-            outputFrame.CanvasPosition = Vector2.new(0, math.max(0, outputFrame.AbsoluteCanvasSize.Y - outputFrame.AbsoluteSize.Y))
+        local separator = Instance.new("Frame")
+        separator.Position = UDim2.new(0, 10, 0, compactRight and 88 or 134)
+        separator.Size = UDim2.new(1, -20, 0, 1)
+        separator.BackgroundColor3 = Color3.fromRGB(77, 60, 128)
+        separator.BorderSizePixel = 0
+        separator.Parent = rightPanel
+
+        local modelTitleY = compactRight and 96 or 142
+        local modelPickerY = compactRight and 114 or 164
+        makeSmallLabel(rightPanel, "ModelSectionTitle", UDim2.new(0, 10, 0, modelTitleY), UDim2.new(1, -20, 0, 18),
+            "◆ Model Section", Color3.fromRGB(205, 187, 255), 10, true)
+        local getMainModel
+        getMainModel, modelButton = AI_FUNCTIONS.CreateModelPicker(rightPanel, "MainModelSelector", MODEL,
+            UDim2.new(0, 9, 0, modelPickerY), UDim2.new(1, -18, 0, compactRight and 25 or 29), 2, function(selectedModel)
+                MODEL = selectedModel
+                pcall(function()
+                    if type(writefile) == "function" then writefile(MODEL_FILE, selectedModel) end
+                    local shared = AI_FUNCTIONS.GetSharedEnvironment()
+                    shared.__ROBLOX_AI_GROQ_MODEL = selectedModel
+                end)
+            end)
+
+        local economyTitleY = compactRight and 148 or 205
+        local economyButtonY = compactRight and 166 or 227
+        makeSmallLabel(rightPanel, "EconomyTitle", UDim2.new(0, 10, 0, economyTitleY), UDim2.new(1, -20, 0, 18),
+            "◈ Economy Mode", Color3.fromRGB(174, 255, 169), 10, true)
+        economyButton = Instance.new("TextButton")
+        economyButton.Name = "EconomyModeToggle"
+        economyButton.Position = UDim2.new(0, 9, 0, economyButtonY)
+        economyButton.Size = UDim2.new(1, -18, 0, compactRight and 23 or 27)
+        economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
+        economyButton.BorderSizePixel = 0
+        economyButton.Font = Enum.Font.GothamBold
+        economyButton.Text = economyModeEnabled and "● ON  •  LOW COST" or "○ OFF  •  SELECTED MODEL"
+        economyButton.TextColor3 = Color3.fromRGB(245, 240, 255)
+        economyButton.TextSize = 8
+        economyButton.Parent = rightPanel
+        local economyCorner = Instance.new("UICorner")
+        economyCorner.CornerRadius = UDim.new(0, 7)
+        economyCorner.Parent = economyButton
+        economyButton.MouseButton1Click:Connect(function()
+            economyModeEnabled = not economyModeEnabled
+            economyButton.Text = economyModeEnabled and "● ON  •  LOW COST" or "○ OFF  •  SELECTED MODEL"
+            economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
+            setOutput(economyModeEnabled and "Economy Mode enabled. Simple questions use the low-cost model." or "Economy Mode disabled. Questions use your selected model.")
         end)
+
+        local economyDescription = Instance.new("TextLabel")
+        economyDescription.BackgroundTransparency = 1
+        economyDescription.Position = UDim2.new(0, 10, 0, compactRight and 194 or 259)
+        economyDescription.Size = UDim2.new(1, -20, 0, compactRight and 30 or 41)
+        economyDescription.Font = Enum.Font.Gotham
+        economyDescription.Text = "Uses fewer credits\nfor simple questions."
+        economyDescription.TextColor3 = Color3.fromRGB(172, 162, 205)
+        economyDescription.TextSize = 8
+        economyDescription.TextWrapped = true
+        economyDescription.TextXAlignment = Enum.TextXAlignment.Center
+        economyDescription.Parent = rightPanel
+
+        askButton = Instance.new("TextButton")
+        askButton.Name = "AskGroq"
+        askButton.AnchorPoint = Vector2.new(0, 1)
+        askButton.Position = UDim2.new(0, 9, 1, -9)
+        askButton.Size = UDim2.new(1, -18, 0, compactRight and 32 or 38)
+        askButton.BackgroundColor3 = Color3.fromRGB(108, 46, 235)
+        askButton.BorderSizePixel = 0
+        askButton.Font = Enum.Font.GothamBold
+        askButton.Text = "✉  ASK AI"
+        askButton.TextColor3 = Color3.new(1, 1, 1)
+        askButton.TextSize = 11
+        askButton.Parent = rightPanel
+        local askCorner = Instance.new("UICorner")
+        askCorner.CornerRadius = UDim.new(0, 9)
+        askCorner.Parent = askButton
+        local askGradient = Instance.new("UIGradient")
+        askGradient.Color = ColorSequence.new(Color3.fromRGB(138, 53, 255), Color3.fromRGB(74, 39, 189))
+        askGradient.Parent = askButton
+    else
+        -- Compact portrait layout keeps model/economy controls visible without a right column.
+        local compactModelLabel = makeSmallLabel(panel, "ModelSectionTitle",
+            UDim2.new(0, 10, 0, panelHeight - 181), UDim2.new(0, 46, 0, 22),
+            "MODEL", Color3.fromRGB(205, 187, 255), 8, true)
+        local getMainModel
+        getMainModel, modelButton = AI_FUNCTIONS.CreateModelPicker(panel, "MainModelSelector", MODEL,
+            UDim2.new(0, 60, 0, panelHeight - 181), UDim2.new(0.55, -65, 0, 24), 2, function(selectedModel)
+                MODEL = selectedModel
+                pcall(function()
+                    if type(writefile) == "function" then writefile(MODEL_FILE, selectedModel) end
+                end)
+            end)
+        economyButton = Instance.new("TextButton")
+        economyButton.Name = "EconomyModeToggle"
+        economyButton.Position = UDim2.new(0.58, 0, 0, panelHeight - 181)
+        economyButton.Size = UDim2.new(0.42, -10, 0, 24)
+        economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
+        economyButton.BorderSizePixel = 0
+        economyButton.Font = Enum.Font.GothamBold
+        economyButton.Text = economyModeEnabled and "ECONOMY ON" or "ECONOMY OFF"
+        economyButton.TextColor3 = Color3.new(1, 1, 1)
+        economyButton.TextSize = 8
+        economyButton.Parent = panel
+        local ec = Instance.new("UICorner")
+        ec.CornerRadius = UDim.new(0, 6)
+        ec.Parent = economyButton
+        economyButton.MouseButton1Click:Connect(function()
+            economyModeEnabled = not economyModeEnabled
+            economyButton.Text = economyModeEnabled and "ECONOMY ON" or "ECONOMY OFF"
+        end)
+        askButton = Instance.new("TextButton")
+        askButton.Name = "AskGroq"
+        askButton.Position = UDim2.new(0, 10, 0, panelHeight - 108)
+        askButton.Size = UDim2.new(1, -20, 0, 24)
+        askButton.BackgroundColor3 = Color3.fromRGB(108, 46, 235)
+        askButton.BorderSizePixel = 0
+        askButton.Font = Enum.Font.GothamBold
+        askButton.Text = "ASK AI"
+        askButton.TextColor3 = Color3.new(1, 1, 1)
+        askButton.TextSize = 9
+        askButton.Parent = panel
+        local askC = Instance.new("UICorner")
+        askC.CornerRadius = UDim.new(0, 7)
+        askC.Parent = askButton
     end
-    activeGroqSetOutput = setOutput
 
     askButton.MouseButton1Click:Connect(function()
-        if busy then return end
-        local question = AI_FUNCTIONS.Trim(inputBox.Text)
-        if question == "" then setOutput("Type a question first.") return end
-        busy = true
-        askButton.Text = "THINKING..."
-        commandButton.Text = "THINKING..."
-        setOutput("Thinking... Your complete answer will appear here.")
-        local queued = AI_FUNCTIONS.QueueQuestion(question, LocalPlayer, function(answer, errorMessage)
-            busy = false
-            askButton.Text = "ASK GROQ"
-            commandButton.Text = "RUN /AI COMMAND"
-            setOutput(answer or errorMessage or "No response was returned.")
-        end)
-        if not queued then
-            busy = false
-            askButton.Text = "ASK GROQ"
-            commandButton.Text = "RUN /AI COMMAND"
-        end
+        runQuestion(inputBox.Text)
     end)
 
-    local function runCommand(commandText)
-        local raw = AI_FUNCTIONS.Trim(commandText)
-        if raw == "" then
-            setOutput("Type a question or a command such as fly, dance, search, math, or info.")
+    local runCommandButton = Instance.new("TextButton")
+    runCommandButton.Name = "RunAICommand"
+    runCommandButton.Position = UDim2.new(0, centerX + centerWidth - 92, 0, footerInputY + 4)
+    runCommandButton.Size = UDim2.fromOffset(84, 26)
+    runCommandButton.BackgroundColor3 = Color3.fromRGB(78, 51, 170)
+    runCommandButton.BorderSizePixel = 0
+    runCommandButton.Font = Enum.Font.GothamBold
+    runCommandButton.Text = "RUN CMD"
+    runCommandButton.TextColor3 = Color3.new(1, 1, 1)
+    runCommandButton.TextSize = 8
+    runCommandButton.Parent = panel
+    local runCmdCorner = Instance.new("UICorner")
+    runCmdCorner.CornerRadius = UDim.new(0, 7)
+    runCmdCorner.Parent = runCommandButton
+    runCommandButton.MouseButton1Click:Connect(function()
+        local textValue = AI_FUNCTIONS.Trim(inputBox.Text)
+        if textValue == "" then
+            setOutput("Enter a command first.")
             return
         end
-
-        local base = AI_COMMAND_PREFIX .. "ai"
-        local lowerRaw = AI_FUNCTIONS.SafeLower(raw)
-        local lowerBase = AI_FUNCTIONS.SafeLower(base)
-        local args = raw
-
-        if lowerRaw:sub(1, #lowerBase) == lowerBase then
-            args = AI_FUNCTIONS.Trim(raw:sub(#base + 1))
-        elseif lowerRaw:sub(1, 3) == "ai " then
-            args = AI_FUNCTIONS.Trim(raw:sub(4))
+        if textValue:sub(1, 1) ~= AI_COMMAND_PREFIX then
+            textValue = AI_COMMAND_PREFIX .. "ai " .. textValue
         end
+        runCommand(textValue)
+    end)
 
-        local lowerArgs = AI_FUNCTIONS.SafeLower(args)
-        local isAnnounce = lowerArgs:match("^announce%s+.+$") ~= nil
-        local isCommand = isAnnounce
-            or lowerArgs == "info" or lowerArgs == "help" or lowerArgs == "commands"
-            or lowerArgs == "alltools" or lowerArgs == "everyone tools"
-            or lowerArgs == "nearby" or lowerArgs == "surroundings"
-            or AI_FUNCTIONS.IsRestrictedCommand(args)
-            or AI_FUNCTIONS.IsOwnerOnlyCommand(args)
-
-        -- Natural-language text is always treated as a question, even when
-        -- the player presses RUN /AI COMMAND instead of ASK GROQ.
-        if not isCommand then
-            busy = true
-            askButton.Text = "THINKING..."
-            commandButton.Text = "THINKING..."
-            setOutput("Thinking... Your answer will appear here.")
-            local queued = AI_FUNCTIONS.QueueQuestion(args, LocalPlayer, function(answer, errorMessage)
-                busy = false
-                askButton.Text = "ASK GROQ"
-                commandButton.Text = "RUN /AI COMMAND"
-                setOutput(answer or errorMessage or "Groq did not return an answer.")
-            end)
-            if not queued then
-                busy = false
-                askButton.Text = "ASK GROQ"
-                commandButton.Text = "RUN /AI COMMAND"
-            end
-            return
-        end
-
-        local fullCommand = base .. (args ~= "" and (" " .. args) or "")
-        local beforeRevision = outputRevision
-        AI_MENU_COMMAND_MODE = true
-        AI_MENU_COMMAND_SINK = setOutput
-        local ok, err = pcall(AI_FUNCTIONS.ProcessChat, LocalPlayer, fullCommand)
-        AI_MENU_COMMAND_MODE = false
-        AI_MENU_COMMAND_SINK = nil
-
-        if not ok then
-            setOutput("Command error: " .. tostring(err))
-        elseif isAnnounce then
-            setOutput("Announcement sent to public chat.")
-        elseif outputRevision == beforeRevision then
-            setOutput("Command sent. Any text result will appear here; actions without a message run silently.")
-        end
-    end
-
-    commandButton.MouseButton1Click:Connect(function() runCommand(inputBox.Text) end)
-    for _, item in ipairs(quickButtons) do
-        item.button.MouseButton1Click:Connect(function()
-            if item.needsInput then
-                local extra = AI_FUNCTIONS.Trim(inputBox.Text)
-                if extra == "" then
-                    setOutput("Type the required value in the input box first, then tap " .. item.label .. ".")
-                    pcall(function() inputBox:CaptureFocus() end)
-                    return
-                end
-                runCommand(item.command .. " " .. extra)
-            else
-                runCommand(item.command)
-            end
-        end)
-    end
-
+    -- Reset-key overlay remains integrated and still saves model + key together.
     local resetOverlay = Instance.new("Frame")
     resetOverlay.Name = "ResetKeyOverlay"
     resetOverlay.Size = UDim2.new(1, 0, 1, 0)
-    resetOverlay.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
-    resetOverlay.BackgroundTransparency = 0.03
+    resetOverlay.BackgroundColor3 = Color3.fromRGB(13, 9, 38)
+    resetOverlay.BackgroundTransparency = 0.02
     resetOverlay.Visible = false
     resetOverlay.ZIndex = 10
     resetOverlay.Parent = panel
     activeGroqResetOverlay = resetOverlay
+
     local resetTitle = Instance.new("TextLabel")
     resetTitle.BackgroundTransparency = 1
-    resetTitle.Position = UDim2.new(0, 14, 0, 42)
-    resetTitle.Size = UDim2.new(1, -32, 0, 26)
+    resetTitle.Position = UDim2.new(0, 16, 0, 54)
+    resetTitle.Size = UDim2.new(1, -32, 0, 28)
     resetTitle.Font = Enum.Font.GothamBold
     resetTitle.Text = "RESET GROQ API KEY"
-    resetTitle.TextColor3 = Color3.fromRGB(245, 247, 250)
-    resetTitle.TextSize = 15
+    resetTitle.TextColor3 = Color3.fromRGB(250, 246, 255)
+    resetTitle.TextSize = 16
     resetTitle.ZIndex = 11
     resetTitle.Parent = resetOverlay
+
     local resetModelLabel = Instance.new("TextLabel")
     resetModelLabel.BackgroundTransparency = 1
-    resetModelLabel.Position = UDim2.new(0, 14, 0, 78)
-    resetModelLabel.Size = UDim2.new(1, -28, 0, 14)
+    resetModelLabel.Position = UDim2.new(0, 16, 0, 94)
+    resetModelLabel.Size = UDim2.new(1, -32, 0, 16)
     resetModelLabel.Font = Enum.Font.GothamBold
-    resetModelLabel.Text = "MODEL"
-    resetModelLabel.TextColor3 = Color3.fromRGB(190, 198, 212)
-    resetModelLabel.TextSize = 9
+    resetModelLabel.Text = "MODEL SECTION"
+    resetModelLabel.TextColor3 = Color3.fromRGB(203, 188, 255)
+    resetModelLabel.TextSize = 10
     resetModelLabel.ZIndex = 11
     resetModelLabel.Parent = resetOverlay
     local getResetModel = AI_FUNCTIONS.CreateModelPicker(resetOverlay, "ResetModelSelector", MODEL,
-        UDim2.new(0, 14, 0, 94), UDim2.new(1, -28, 0, 28), 11)
+        UDim2.new(0, 16, 0, 114), UDim2.new(1, -32, 0, 31), 11)
+
     local resetInput = Instance.new("TextBox")
-    resetInput.Position = UDim2.new(0, 14, 0, 130)
-    resetInput.Size = UDim2.new(1, -28, 0, 32)
-    resetInput.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    resetInput.Position = UDim2.new(0, 16, 0, 160)
+    resetInput.Size = UDim2.new(1, -32, 0, 36)
+    resetInput.BackgroundColor3 = Color3.fromRGB(27, 21, 65)
     resetInput.BorderSizePixel = 0
     resetInput.ClearTextOnFocus = false
     resetInput.Font = Enum.Font.Gotham
     resetInput.PlaceholderText = "Paste new Groq API key..."
     resetInput.Text = ""
-    resetInput.TextColor3 = Color3.fromRGB(245, 247, 250)
-    resetInput.TextSize = 12
+    resetInput.TextColor3 = Color3.fromRGB(245, 241, 255)
+    resetInput.TextSize = 11
     resetInput.ZIndex = 11
     resetInput.Parent = resetOverlay
-    local resetInputCorner = Instance.new("UICorner") resetInputCorner.CornerRadius = UDim.new(0, 7) resetInputCorner.Parent = resetInput
-    local resetInputPadding = Instance.new("UIPadding") resetInputPadding.PaddingLeft = UDim.new(0, 9) resetInputPadding.Parent = resetInput
+    local resetInputCorner = Instance.new("UICorner")
+    resetInputCorner.CornerRadius = UDim.new(0, 8)
+    resetInputCorner.Parent = resetInput
+    local resetInputPadding = Instance.new("UIPadding")
+    resetInputPadding.PaddingLeft = UDim.new(0, 9)
+    resetInputPadding.Parent = resetInput
+
     local resetStatus = Instance.new("TextLabel")
     resetStatus.BackgroundTransparency = 1
-    resetStatus.Position = UDim2.new(0, 14, 0, 169)
-    resetStatus.Size = UDim2.new(1, -32, 0, 38)
+    resetStatus.Position = UDim2.new(0, 16, 0, 209)
+    resetStatus.Size = UDim2.new(1, -32, 0, 42)
     resetStatus.Font = Enum.Font.Gotham
     resetStatus.Text = "The new key replaces the saved key for future requests."
-    resetStatus.TextColor3 = Color3.fromRGB(180, 188, 202)
+    resetStatus.TextColor3 = Color3.fromRGB(184, 172, 218)
     resetStatus.TextSize = 10
     resetStatus.TextWrapped = true
     resetStatus.ZIndex = 11
     resetStatus.Parent = resetOverlay
 
     local saveReset = Instance.new("TextButton")
-    saveReset.Position = UDim2.new(0, 14, 0, 216)
-    saveReset.Size = UDim2.new(0.5, -19, 0, 29)
-    saveReset.BackgroundColor3 = Color3.fromRGB(53, 126, 91)
+    saveReset.Position = UDim2.new(0, 16, 0, 267)
+    saveReset.Size = UDim2.new(0.5, -22, 0, 34)
+    saveReset.BackgroundColor3 = Color3.fromRGB(52, 143, 104)
     saveReset.BorderSizePixel = 0
     saveReset.Font = Enum.Font.GothamBold
     saveReset.Text = "SAVE NEW KEY"
@@ -6289,11 +6756,14 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     saveReset.TextSize = 10
     saveReset.ZIndex = 11
     saveReset.Parent = resetOverlay
-    local saveResetCorner = Instance.new("UICorner") saveResetCorner.CornerRadius = UDim.new(0, 7) saveResetCorner.Parent = saveReset
+    local saveResetCorner = Instance.new("UICorner")
+    saveResetCorner.CornerRadius = UDim.new(0, 7)
+    saveResetCorner.Parent = saveReset
+
     local cancelReset = Instance.new("TextButton")
-    cancelReset.Position = UDim2.new(0.5, 5, 0, 216)
-    cancelReset.Size = UDim2.new(0.5, -19, 0, 29)
-    cancelReset.BackgroundColor3 = Color3.fromRGB(75, 83, 100)
+    cancelReset.Position = UDim2.new(0.5, 6, 0, 267)
+    cancelReset.Size = UDim2.new(0.5, -22, 0, 34)
+    cancelReset.BackgroundColor3 = Color3.fromRGB(65, 55, 104)
     cancelReset.BorderSizePixel = 0
     cancelReset.Font = Enum.Font.GothamBold
     cancelReset.Text = "CANCEL"
@@ -6301,7 +6771,9 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     cancelReset.TextSize = 10
     cancelReset.ZIndex = 11
     cancelReset.Parent = resetOverlay
-    local cancelResetCorner = Instance.new("UICorner") cancelResetCorner.CornerRadius = UDim.new(0, 7) cancelResetCorner.Parent = cancelReset
+    local cancelResetCorner = Instance.new("UICorner")
+    cancelResetCorner.CornerRadius = UDim.new(0, 7)
+    cancelResetCorner.Parent = cancelReset
 
     resetButton.MouseButton1Click:Connect(function()
         resetOverlay.Visible = true
@@ -6314,19 +6786,22 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     saveReset.MouseButton1Click:Connect(function()
         local ok, message = AI_FUNCTIONS.SaveGroqSettings(resetInput.Text, AUTOLOAD_URL, OWNER_USERNAME, getResetModel())
         resetStatus.Text = message
-        resetStatus.TextColor3 = ok and Color3.fromRGB(150, 220, 175) or Color3.fromRGB(240, 145, 130)
+        resetStatus.TextColor3 = ok and Color3.fromRGB(149, 237, 180) or Color3.fromRGB(255, 143, 148)
         if ok then
             resetInput.Text = ""
-            task.wait(0.8)
+            task.wait(0.5)
             resetOverlay.Visible = false
             setOutput("Groq API key updated. New requests will use the new key.")
         end
     end)
 
-    launcher.MouseButton1Click:Connect(function() panel.Visible = not panel.Visible end)
+    launcher.MouseButton1Click:Connect(function()
+        panel.Visible = not panel.Visible
+    end)
     closeButton.MouseButton1Click:Connect(function() panel.Visible = false end)
+    minimizeButton.MouseButton1Click:Connect(function() panel.Visible = false end)
 
-    -- Drag using the title bar on mouse or touch.
+    -- Drag the dashboard from the header (mouse or touch).
     local dragging = false
     local dragStart = nil
     local startPosition = nil
@@ -6343,11 +6818,12 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     UserInputService.InputChanged:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
-            panel.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+            panel.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
         end
     end)
 
-    print("[AI] Groq Menu ready. Square AI button opens the section-based menu; economy routing is enabled for simple questions.")
+    print("[AI] Roblox AI dashboard ready. Square launcher opens the categorized dashboard.")
     return true
 end
 
