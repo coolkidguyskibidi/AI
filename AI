@@ -1077,7 +1077,7 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens, options)
     local body = {
         model = requestModel,
         messages = messages,
-        max_completion_tokens = maxTokens or 1600,
+        max_completion_tokens = maxTokens or 900,
         stream = false,
         temperature = 0.6,
         top_p = 0.95
@@ -1560,6 +1560,11 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     -- Groq's built-in browser_search and code_interpreter currently require GPT-OSS.
     -- If another model is selected, temporarily use GPT-OSS 20B for that tool-assisted request.
     local requestModel = MODEL
+    -- Economy routing: simple replies use the existing low-cost 8B option.
+    -- Respect the selected model for detailed answers and all tool-assisted requests.
+    if isSimpleQuestion and not needsWebSearch and not needsCode then
+        requestModel = "llama-3.1-8b-instant"
+    end
     local supportsGroqBuiltinTools = requestModel == "openai/gpt-oss-20b" or requestModel == "openai/gpt-oss-120b"
     if (needsWebSearch or needsCode) and not supportsGroqBuiltinTools then
         requestModel = "openai/gpt-oss-20b"
@@ -1582,20 +1587,11 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     local messages = {
         {
             role = "system",
-            content = ([[You are [AI], a helpful Roblox game assistant and general question-answering assistant.
-Give accurate, useful answers. Answer simple questions briefly, but explain difficult topics with clear steps, examples, and checks.
-For mathematics: identify the operation, calculate carefully, verify the result using a second check when practical, include units where relevant, and show enough working for the player to follow. Do not guess arithmetic. Use the available Python code-execution tool for non-trivial calculations when available.
-For questions about current facts, recent events, versions, prices, public information, or anything the player explicitly asks you to search: use the browser search tool when available. Prefer recent, trustworthy sources, compare publication dates with event dates, and mention dates clearly. Do not claim to have searched if no search tool was used. Summarize in your own words and identify the sources or domains where possible.
-Use live game context only when it directly answers the player's question. This data contains only objects, characters, and inventories replicated to this client. Never claim complete or 100%% awareness, never infer hidden inventory, and say when something is unavailable.
-When asked about players' tools, list only visible non-combat tools and clearly distinguish equipped items from Backpack items. Do not list or identify weapons or combat gear. A missing Backpack or unreplicated data must be reported as unavailable, not as proof that the player owns nothing.
-Do not invent game controls, player inventory, surroundings, facts, or sources. Do not dump irrelevant context. If uncertain, say so and explain what would confirm it.
-Keep ordinary test and greeting replies to one short sentence. Complex questions can receive longer explanations. Avoid repeated sentences or filler.
-If this player is on the naughty list, respond in a harmlessly cheeky way for light topics. Never give deliberately false advice about safety, health, emergencies, money, or law.]] )
-            .. (isSimpleQuestion and "\n\nSHORT ANSWER MODE: This is a simple question. Answer in exactly one short, direct sentence, ideally 5-12 words. Do not add an introduction, bullet list, examples, extra facts, or a follow-up question. Keep the whole reply under 60 characters when possible." or "\n\nDETAILED ANSWER MODE: Provide the complete explanation needed, organized clearly, without padding.")
-            .. (needsWebSearch and "\n\nWEB SEARCH REQUIRED: Search the web before answering. For this simple question, give only the main finding in one short sentence; include a brief source name only if it fits." or "")
-            .. (needsCode and "\n\nMATH/CODE EXECUTION: Use code_interpreter to calculate or verify the result, then explain the method in plain language." or "")
-            .. (isNaughty and "\n\nNAUGHTY-LIST MODE: Keep the reply silly or evasive only for harmless topics. Do not mislead about serious real-world matters." or "")
-            .. (awarenessContext and "\n\nLIVE GAME CONTEXT (only use relevant details):\n" .. awarenessContext or "")
+            content = (isSimpleQuestion and "You are a helpful assistant. Answer this simple question in one short, accurate sentence, ideally under 60 characters. No introduction or follow-up." or [[You are a helpful Roblox and general assistant. Be accurate and direct. Explain complex questions with concise steps. For math, calculate carefully and use code execution only when genuinely useful. For current facts or explicit research requests, use browser search and summarize reliable recent sources. Game context is limited to replicated information; never guess hidden inventories or unseen objects. Keep player-tool details to visible non-combat tools. Never invent facts. Be playful only for harmless naughty-list conversations; never give false serious advice.]])
+            .. (needsWebSearch and "\nWEB SEARCH: search current trustworthy sources and mention dates and source names." or "")
+            .. (needsCode and "\nMATH: use code execution for non-trivial calculations, then explain briefly." or "")
+            .. (isNaughty and "\nKeep harmless topics cheeky; stay accurate for serious topics." or "")
+            .. (awarenessContext and "\nGAME CONTEXT:\n" .. awarenessContext or "")
         },
         { role = "user", content = AI_FUNCTIONS.GetPlayerName(speaker) .. ": " .. question }
     }
@@ -1604,7 +1600,7 @@ If this player is on the naughty list, respond in a harmlessly cheeky way for li
     -- More room for GPT-OSS to finish the final message, with at most one
     -- continuation so a single question does not generate a burst of requests.
     local maxContinuations = isSimpleQuestion and 0 or 1
-    local tokenBudget = isSimpleQuestion and 96 or ((needsWebSearch or needsCode) and 1800 or 1400)
+    local tokenBudget = isSimpleQuestion and 64 or ((needsWebSearch or needsCode) and 1100 or 850)
     for attempt = 1, maxContinuations + 1 do
         local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget, requestOptions)
         AI_FUNCTIONS.Append(answerParts, part)
@@ -5682,16 +5678,21 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local launcher = Instance.new("TextButton")
     launcher.Name = "GroqMenuButton"
     launcher.Position = UDim2.new(0, 12, 0, 70)
-    launcher.Size = UDim2.new(0, 46, 0, 46)
-    launcher.BackgroundColor3 = Color3.fromRGB(55, 111, 185)
+    launcher.Size = UDim2.new(0, 50, 0, 50)
+    launcher.BackgroundColor3 = Color3.fromRGB(43, 104, 176)
     launcher.BorderSizePixel = 0
     launcher.Font = Enum.Font.GothamBold
     launcher.Text = "AI"
     launcher.TextColor3 = Color3.new(1, 1, 1)
-    launcher.TextSize = 15
+    launcher.TextSize = 16
+    launcher.AutoButtonColor = true
     launcher.Parent = gui
     activeGroqLauncher = launcher
-    local launcherCorner = Instance.new("UICorner") launcherCorner.CornerRadius = UDim.new(1, 0) launcherCorner.Parent = launcher
+    local launcherCorner = Instance.new("UICorner") launcherCorner.CornerRadius = UDim.new(0, 10) launcherCorner.Parent = launcher
+    local launcherStroke = Instance.new("UIStroke")
+    launcherStroke.Color = Color3.fromRGB(128, 180, 235)
+    launcherStroke.Thickness = 1.5
+    launcherStroke.Parent = launcher
 
     -- Medium-size panel starts hidden; it only appears after the startup key step
     -- and only when the player taps the top-left launcher.
@@ -5701,25 +5702,25 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     panel.Position = UDim2.new(0.5, 0, 0.5, 0)
     local camera = Workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(360, 640)
-    local panelWidth = math.max(250, math.min(340, viewport.X - 24))
-    local panelHeight = math.max(300, math.min(360, viewport.Y - 28))
+    local panelWidth = math.max(270, math.min(360, viewport.X - 20))
+    local panelHeight = math.max(320, math.min(420, viewport.Y - 20))
     panel.Size = UDim2.fromOffset(panelWidth, panelHeight)
     local sizeConstraint = Instance.new("UISizeConstraint")
-    sizeConstraint.MinSize = Vector2.new(250, 300)
-    sizeConstraint.MaxSize = Vector2.new(340, 360)
+    sizeConstraint.MinSize = Vector2.new(270, 320)
+    sizeConstraint.MaxSize = Vector2.new(360, 420)
     sizeConstraint.Parent = panel
     panel.BackgroundColor3 = Color3.fromRGB(24, 27, 35)
     panel.BorderSizePixel = 0
     panel.Visible = false
     panel.Parent = gui
     activeGroqPanel = panel
-    local panelCorner = Instance.new("UICorner") panelCorner.CornerRadius = UDim.new(0, 12) panelCorner.Parent = panel
+    local panelCorner = Instance.new("UICorner") panelCorner.CornerRadius = UDim.new(0, 14) panelCorner.Parent = panel
     local panelStroke = Instance.new("UIStroke") panelStroke.Color = Color3.fromRGB(75, 85, 105) panelStroke.Parent = panel
 
     local header = Instance.new("Frame")
     header.Name = "DragHeader"
-    header.Size = UDim2.new(1, 0, 0, 34)
-    header.BackgroundColor3 = Color3.fromRGB(34, 40, 53)
+    header.Size = UDim2.new(1, 0, 0, 36)
+    header.BackgroundColor3 = Color3.fromRGB(31, 44, 63)
     header.BorderSizePixel = 0
     header.Parent = panel
     local headerCorner = Instance.new("UICorner") headerCorner.CornerRadius = UDim.new(0, 12) headerCorner.Parent = header
@@ -5764,10 +5765,10 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local hint = Instance.new("TextLabel")
     hint.BackgroundTransparency = 1
     hint.Position = UDim2.new(0, 12, 0, 39)
-    hint.Size = UDim2.new(1, -24, 0, 24)
+    hint.Size = UDim2.new(1, -24, 0, 18)
     hint.Font = Enum.Font.Gotham
-    hint.Text = "Ask Groq privately or run /ai commands without typing in chat."
-    hint.TextColor3 = Color3.fromRGB(180, 188, 202)
+    hint.Text = "Private AI • Separate command sections • Economy mode ON"
+    hint.TextColor3 = Color3.fromRGB(165, 178, 198)
     hint.TextSize = 9
     hint.TextWrapped = true
     hint.TextXAlignment = Enum.TextXAlignment.Left
@@ -5775,161 +5776,321 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
-    inputBox.Position = UDim2.new(0, 12, 0, 66)
-    inputBox.Size = UDim2.new(1, -24, 0, 50)
-    inputBox.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    inputBox.Position = UDim2.new(0, 12, 0, 59)
+    inputBox.Size = UDim2.new(1, -24, 0, 44)
+    inputBox.BackgroundColor3 = Color3.fromRGB(32, 39, 52)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
     inputBox.MultiLine = true
     inputBox.TextWrapped = true
     inputBox.TextXAlignment = Enum.TextXAlignment.Left
-    inputBox.TextYAlignment = Enum.TextYAlignment.Top
+    inputBox.TextYAlignment = Enum.TextYAlignment.Center
     inputBox.Font = Enum.Font.Gotham
-    inputBox.PlaceholderText = "Ask a question or enter a command like /ai fly..."
+    inputBox.PlaceholderText = "Ask Groq or enter /ai command..."
     inputBox.Text = ""
     inputBox.TextColor3 = Color3.fromRGB(245, 247, 250)
     inputBox.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
     inputBox.TextSize = 11
     inputBox.Parent = panel
-    local inputCorner = Instance.new("UICorner") inputCorner.CornerRadius = UDim.new(0, 7) inputCorner.Parent = inputBox
-    local inputPadding = Instance.new("UIPadding") inputPadding.PaddingLeft = UDim.new(0, 9) inputPadding.PaddingRight = UDim.new(0, 9) inputPadding.PaddingTop = UDim.new(0, 7) inputPadding.Parent = inputBox
+    local inputCorner = Instance.new("UICorner") inputCorner.CornerRadius = UDim.new(0, 8) inputCorner.Parent = inputBox
+    local inputStroke = Instance.new("UIStroke") inputStroke.Color = Color3.fromRGB(63, 82, 111) inputStroke.Parent = inputBox
+    local inputPadding = Instance.new("UIPadding") inputPadding.PaddingLeft = UDim.new(0, 9) inputPadding.PaddingRight = UDim.new(0, 9) inputPadding.Parent = inputBox
 
     local function makeButton(name, text, x, width, color)
         local button = Instance.new("TextButton")
         button.Name = name
-        button.Position = UDim2.new(x, 12, 0, 121)
+        button.Position = UDim2.new(x, 12, 0, 109)
         button.Size = UDim2.new(width, -18, 0, 27)
         button.BackgroundColor3 = color
         button.BorderSizePixel = 0
         button.Font = Enum.Font.GothamBold
         button.Text = text
         button.TextColor3 = Color3.new(1, 1, 1)
-        button.TextSize = 10
+        button.TextSize = 9
         button.Parent = panel
         local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 7) c.Parent = button
         return button
     end
-    local askButton = makeButton("AskGroq", "ASK GROQ", 0, 0.5, Color3.fromRGB(53, 126, 91))
-    local commandButton = makeButton("RunAICommand", "RUN /AI COMMAND", 0.5, 0.5, Color3.fromRGB(69, 91, 130))
+    local askButton = makeButton("AskGroq", "ASK GROQ", 0, 0.5, Color3.fromRGB(38, 126, 91))
+    local commandButton = makeButton("RunAICommand", "RUN COMMAND", 0.5, 0.5, Color3.fromRGB(48, 91, 150))
 
-    local quickTitle = Instance.new("TextLabel")
-    quickTitle.BackgroundTransparency = 1
-    quickTitle.Position = UDim2.new(0, 12, 0, 141)
-    quickTitle.Size = UDim2.new(1, -24, 0, 14)
-    quickTitle.Font = Enum.Font.GothamBold
-    quickTitle.Text = "QUICK ACTIONS  •  SEARCH COMMANDS"
-    quickTitle.TextColor3 = Color3.fromRGB(190, 198, 212)
-    quickTitle.TextSize = 9
-    quickTitle.TextXAlignment = Enum.TextXAlignment.Left
-    quickTitle.Parent = panel
+    local sectionTitle = Instance.new("TextLabel")
+    sectionTitle.Name = "SectionTitle"
+    sectionTitle.BackgroundTransparency = 1
+    sectionTitle.Position = UDim2.new(0, 12, 0, 141)
+    sectionTitle.Size = UDim2.new(1, -24, 0, 14)
+    sectionTitle.Font = Enum.Font.GothamBold
+    sectionTitle.Text = "COMMAND SECTIONS"
+    sectionTitle.TextColor3 = Color3.fromRGB(190, 205, 224)
+    sectionTitle.TextSize = 9
+    sectionTitle.TextXAlignment = Enum.TextXAlignment.Left
+    sectionTitle.Parent = panel
+
+    local categoryScroll = Instance.new("ScrollingFrame")
+    categoryScroll.Name = "CategoryTabs"
+    categoryScroll.Position = UDim2.new(0, 12, 0, 158)
+    categoryScroll.Size = UDim2.new(1, -24, 0, 27)
+    categoryScroll.BackgroundTransparency = 1
+    categoryScroll.BorderSizePixel = 0
+    categoryScroll.ScrollBarThickness = 0
+    categoryScroll.ScrollingDirection = Enum.ScrollingDirection.X
+    categoryScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+    categoryScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    categoryScroll.Parent = panel
+
+    local categoryLayout = Instance.new("UIListLayout")
+    categoryLayout.FillDirection = Enum.FillDirection.Horizontal
+    categoryLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    categoryLayout.Padding = UDim.new(0, 5)
+    categoryLayout.Parent = categoryScroll
+
+    local categories = {"ALL", "GENERAL", "PLAYER", "CHARACTER", "VISUAL", "WORLD", "SERVER", "AI", "UTILITY", "PERMISSIONS"}
+    local selectedCategory = "GENERAL"
+    local categoryButtons = {}
 
     local quickSearch = Instance.new("TextBox")
     quickSearch.Name = "QuickActionSearch"
-    quickSearch.Position = UDim2.new(0, 12, 0, 157)
-    quickSearch.Size = UDim2.new(1, -24, 0, 20)
-    quickSearch.BackgroundColor3 = Color3.fromRGB(38, 43, 54)
+    quickSearch.Position = UDim2.new(0, 12, 0, 190)
+    quickSearch.Size = UDim2.new(1, -24, 0, 21)
+    quickSearch.BackgroundColor3 = Color3.fromRGB(32, 39, 52)
     quickSearch.BorderSizePixel = 0
     quickSearch.ClearTextOnFocus = false
     quickSearch.Font = Enum.Font.Gotham
-    quickSearch.PlaceholderText = "Filter commands..."
+    quickSearch.PlaceholderText = "Search in selected section..."
     quickSearch.Text = ""
     quickSearch.TextColor3 = Color3.fromRGB(245, 247, 250)
     quickSearch.PlaceholderColor3 = Color3.fromRGB(135, 145, 162)
     quickSearch.TextSize = 9
     quickSearch.Parent = panel
-    local quickSearchCorner = Instance.new("UICorner") quickSearchCorner.CornerRadius = UDim.new(0, 6) quickSearchCorner.Parent = quickSearch
-    local quickSearchPadding = Instance.new("UIPadding") quickSearchPadding.PaddingLeft = UDim.new(0, 7) quickSearchPadding.Parent = quickSearch
+    local quickSearchCorner = Instance.new("UICorner") quickSearchCorner.CornerRadius = UDim.new(0, 7) quickSearchCorner.Parent = quickSearch
+    local quickSearchPadding = Instance.new("UIPadding") quickSearchPadding.PaddingLeft = UDim.new(0, 8) quickSearchPadding.Parent = quickSearch
 
     local quickScroll = Instance.new("ScrollingFrame")
     quickScroll.Name = "QuickActions"
-    quickScroll.Position = UDim2.new(0, 12, 0, 181)
-    quickScroll.Size = UDim2.new(1, -24, 0, 63)
-    quickScroll.BackgroundTransparency = 1
+    quickScroll.Position = UDim2.new(0, 12, 0, 216)
+    local quickListHeight = math.max(54, panelHeight - 306)
+    quickScroll.Size = UDim2.new(1, -24, 0, quickListHeight)
+    quickScroll.BackgroundColor3 = Color3.fromRGB(27, 33, 44)
+    quickScroll.BackgroundTransparency = 0.15
     quickScroll.BorderSizePixel = 0
     quickScroll.ScrollBarThickness = 3
     quickScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
     quickScroll.Parent = panel
+    local quickScrollCorner = Instance.new("UICorner") quickScrollCorner.CornerRadius = UDim.new(0, 8) quickScrollCorner.Parent = quickScroll
+    local quickScrollPadding = Instance.new("UIPadding") quickScrollPadding.PaddingLeft = UDim.new(0, 5) quickScrollPadding.PaddingRight = UDim.new(0, 5) quickScrollPadding.PaddingTop = UDim.new(0, 5) quickScrollPadding.Parent = quickScroll
 
     local quickButtons = {}
     local quickSpecs = {
-        {"HELP", "help"}, {"COMMANDS", "commands"}, {"INFO", "info"}, {"STATUS", "status"}, {"ABOUT", "about"}, {"VERSION", "version"}, {"MENU", "menu"}, {"CLOSE", "close"}, {"CLEAR", "clear"}, {"STOP", "stop"}, {"RESTART", "restart"},
-        {"PLAYERS", "players"}, {"PLAYER [NAME]", "player", true}, {"USERNAME", "username"}, {"DISPLAY NAME", "displayname"}, {"USER ID", "userid"}, {"HEALTH", "health"}, {"MAX HEALTH", "maxhealth"}, {"POSITION", "position"}, {"COORDINATES", "coordinates"}, {"TEAM", "team"}, {"CHARACTER", "character"}, {"INVENTORY", "inventory"}, {"TOOLS", "tools"},
-        {"SIT", "sit"}, {"UNSIT", "unsit"}, {"RESET", "reset"}, {"RESPAWN", "respawn"}, {"SPEED [N]", "speed", true}, {"JUMP [N]", "jump", true}, {"ANIMATION", "animation"}, {"STOP ANIMATION", "stopanimation"},
-        {"BRIGHTNESS", "brightness"}, {"FULLBRIGHT", "fullbright"}, {"GRAPHICS", "graphics"}, {"HIDE UI", "hideui"}, {"SHOW UI", "showui"}, {"INSPECT [PLAYER]", "inspect", true}, {"LOOK AT", "lookat"}, {"SCREENSHOT", "screenshot"},
-        {"MAP", "map"}, {"NEARBY", "nearby"}, {"DISTANCE [PLAYER]", "distance", true}, {"TIME", "time"}, {"WEATHER", "weather"}, {"OBJECTS", "objects"}, {"INSPECT OBJECT", "inspectobject"}, {"LOCATION", "location"},
-        {"SERVER INFO", "serverinfo"}, {"PING", "ping"}, {"FPS", "fps"}, {"REJOIN", "rejoin"}, {"JOB ID", "jobid"}, {"PLACE ID", "placeid"}, {"GAME INFO", "gameinfo"}, {"PLAYERS COUNT", "playerscount"},
-        {"ASK [QUESTION]", "ask", true}, {"EXPLAIN [TOPIC]", "explain", true}, {"CALCULATE [EQ]", "calculate", true}, {"SUMMARIZE [TEXT]", "summarize", true}, {"TRANSLATE [TEXT]", "translate", true}, {"ANALYZE", "analyze"}, {"REMEMBER [PLAYER]", "remember", true}, {"UNREMEMBER [PLAYER]", "unremember", true}, {"SEARCH [QUERY]", "search", true}, {"ANNOUNCE [MESSAGE]", "announce", true},
-        {"COPY [TEXT]", "copy", true}, {"CLIPBOARD", "clipboard"}, {"TIMER [SEC]", "timer", true}, {"COUNTDOWN [SEC]", "countdown", true}, {"NOTES", "notes"}, {"SETTINGS", "settings"}, {"PREFIX [SYMBOL]", "prefix", true}, {"MODEL", "model"}, {"RESET KEY", "resetkey"},
-        {"WHITELIST [PLAYER]", "whitelist", true}, {"UNWHITELIST [PLAYER]", "unwhitelist", true}, {"WHITELIST LIST", "whitelist list"}, {"NAUGHTYLIST [PLAYER]", "naughtylist", true}, {"UNNAUGHTYLIST [PLAYER]", "unnaughtylist", true}, {"COOLDOWN", "cooldown"}, {"DISABLE COOLDOWN", "disable cooldown"}, {"ENABLE COOLDOWN", "enable cooldown"}, {"CONTROL ON", "control on"}, {"CONTROL OFF", "control off"},
-        {"DESCRIBE", "describe"}, {"ALL TOOLS", "alltools"}, {"DANCE", "dance"}, {"FLY", "fly"}, {"FOLLOW [PLAYER]", "follow", true}, {"WAVE", "wave"}, {"POINT", "point"}, {"COPY CHAT [PLAYER]", "copychat", true}, {"OBJECTIVE", "objective"}, {"TOOL INFO", "tool"}, {"JOKE", "joke"}, {"COMPLIMENT [PLAYER]", "compliment", true}, {"GOTO [PLAYER]", "goto", true}, {"COME [PLAYER]", "come", true}, {"SPIN", "spin"}, {"ORBIT [PLAYER]", "orbit", true}, {"BACKFLIP", "backflip"}, {"FLOAT", "float"}, {"CAR", "car"}, {"ESP", "esp"}, {"MIMIC [PLAYER]", "mimic", true}, {"EXPLORE", "explore"}, {"AUTOPILOT", "autopilot"}, {"GOAL [TEXT]", "goal", true}
+        {"HELP", "help", false, "GENERAL"},
+        {"COMMANDS", "commands", false, "GENERAL"},
+        {"INFO", "info", false, "GENERAL"},
+        {"STATUS", "status", false, "GENERAL"},
+        {"ABOUT", "about", false, "GENERAL"},
+        {"VERSION", "version", false, "GENERAL"},
+        {"MENU", "menu", false, "GENERAL"},
+        {"CLOSE", "close", false, "GENERAL"},
+        {"CLEAR", "clear", false, "GENERAL"},
+        {"STOP", "stop", false, "GENERAL"},
+        {"RESTART", "restart", false, "GENERAL"},
+        {"PLAYERS", "players", false, "PLAYER"},
+        {"PLAYER [NAME]", "player", true, "PLAYER"},
+        {"USERNAME", "username", false, "PLAYER"},
+        {"DISPLAY NAME", "displayname", false, "PLAYER"},
+        {"USER ID", "userid", false, "PLAYER"},
+        {"HEALTH", "health", false, "PLAYER"},
+        {"MAX HEALTH", "maxhealth", false, "PLAYER"},
+        {"POSITION", "position", false, "PLAYER"},
+        {"COORDINATES", "coordinates", false, "PLAYER"},
+        {"TEAM", "team", false, "PLAYER"},
+        {"CHARACTER", "character", false, "PLAYER"},
+        {"INVENTORY", "inventory", false, "PLAYER"},
+        {"TOOLS", "tools", false, "PLAYER"},
+        {"SIT", "sit", false, "CHARACTER"},
+        {"UNSIT", "unsit", false, "CHARACTER"},
+        {"RESET", "reset", false, "CHARACTER"},
+        {"RESPAWN", "respawn", false, "CHARACTER"},
+        {"SPEED [N]", "speed", true, "CHARACTER"},
+        {"JUMP [N]", "jump", true, "CHARACTER"},
+        {"ANIMATION", "animation", false, "CHARACTER"},
+        {"STOP ANIMATION", "stopanimation", false, "CHARACTER"},
+        {"BRIGHTNESS", "brightness", false, "VISUAL"},
+        {"FULLBRIGHT", "fullbright", false, "VISUAL"},
+        {"GRAPHICS", "graphics", false, "VISUAL"},
+        {"HIDE UI", "hideui", false, "VISUAL"},
+        {"SHOW UI", "showui", false, "VISUAL"},
+        {"INSPECT [PLAYER]", "inspect", true, "PLAYER"},
+        {"LOOK AT", "lookat", false, "VISUAL"},
+        {"SCREENSHOT", "screenshot", false, "VISUAL"},
+        {"MAP", "map", false, "WORLD"},
+        {"NEARBY", "nearby", false, "WORLD"},
+        {"DISTANCE [PLAYER]", "distance", true, "WORLD"},
+        {"TIME", "time", false, "WORLD"},
+        {"WEATHER", "weather", false, "WORLD"},
+        {"OBJECTS", "objects", false, "WORLD"},
+        {"INSPECT OBJECT", "inspectobject", false, "WORLD"},
+        {"LOCATION", "location", false, "WORLD"},
+        {"SERVER INFO", "serverinfo", false, "SERVER"},
+        {"PING", "ping", false, "SERVER"},
+        {"FPS", "fps", false, "SERVER"},
+        {"REJOIN", "rejoin", false, "SERVER"},
+        {"JOB ID", "jobid", false, "SERVER"},
+        {"PLACE ID", "placeid", false, "SERVER"},
+        {"GAME INFO", "gameinfo", false, "SERVER"},
+        {"PLAYERS COUNT", "playerscount", false, "SERVER"},
+        {"ASK [QUESTION]", "ask", true, "AI"},
+        {"EXPLAIN [TOPIC]", "explain", true, "AI"},
+        {"CALCULATE [EQ]", "calculate", true, "AI"},
+        {"SUMMARIZE [TEXT]", "summarize", true, "AI"},
+        {"TRANSLATE [TEXT]", "translate", true, "AI"},
+        {"ANALYZE", "analyze", false, "AI"},
+        {"REMEMBER [PLAYER]", "remember", true, "AI"},
+        {"UNREMEMBER [PLAYER]", "unremember", true, "AI"},
+        {"SEARCH [QUERY]", "search", true, "AI"},
+        {"ANNOUNCE [MESSAGE]", "announce", true, "AI"},
+        {"COPY [TEXT]", "copy", true, "UTILITY"},
+        {"CLIPBOARD", "clipboard", false, "UTILITY"},
+        {"TIMER [SEC]", "timer", true, "UTILITY"},
+        {"COUNTDOWN [SEC]", "countdown", true, "UTILITY"},
+        {"NOTES", "notes", false, "UTILITY"},
+        {"SETTINGS", "settings", false, "UTILITY"},
+        {"PREFIX [SYMBOL]", "prefix", true, "UTILITY"},
+        {"MODEL", "model", false, "UTILITY"},
+        {"RESET KEY", "resetkey", false, "UTILITY"},
+        {"WHITELIST [PLAYER]", "whitelist", true, "PERMISSIONS"},
+        {"UNWHITELIST [PLAYER]", "unwhitelist", true, "PERMISSIONS"},
+        {"WHITELIST LIST", "whitelist list", false, "PERMISSIONS"},
+        {"NAUGHTYLIST [PLAYER]", "naughtylist", true, "PERMISSIONS"},
+        {"UNNAUGHTYLIST [PLAYER]", "unnaughtylist", true, "PERMISSIONS"},
+        {"COOLDOWN", "cooldown", false, "PERMISSIONS"},
+        {"DISABLE COOLDOWN", "disable cooldown", false, "PERMISSIONS"},
+        {"ENABLE COOLDOWN", "enable cooldown", false, "PERMISSIONS"},
+        {"CONTROL ON", "control on", false, "PERMISSIONS"},
+        {"CONTROL OFF", "control off", false, "PERMISSIONS"},
+        {"DESCRIBE", "describe", false, "WORLD"},
+        {"ALL TOOLS", "alltools", false, "PLAYER"},
+        {"DANCE", "dance", false, "CHARACTER"},
+        {"FLY", "fly", false, "CHARACTER"},
+        {"FOLLOW [PLAYER]", "follow", true, "CHARACTER"},
+        {"WAVE", "wave", false, "CHARACTER"},
+        {"POINT", "point", false, "CHARACTER"},
+        {"COPY CHAT [PLAYER]", "copychat", true, "UTILITY"},
+        {"OBJECTIVE", "objective", false, "WORLD"},
+        {"TOOL INFO", "tool", false, "PLAYER"},
+        {"JOKE", "joke", false, "AI"},
+        {"COMPLIMENT [PLAYER]", "compliment", true, "AI"},
+        {"GOTO [PLAYER]", "goto", true, "CHARACTER"},
+        {"COME [PLAYER]", "come", true, "CHARACTER"},
+        {"SPIN", "spin", false, "CHARACTER"},
+        {"ORBIT [PLAYER]", "orbit", true, "CHARACTER"},
+        {"BACKFLIP", "backflip", false, "CHARACTER"},
+        {"FLOAT", "float", false, "CHARACTER"},
+        {"CAR", "car", false, "CHARACTER"},
+        {"ESP", "esp", false, "VISUAL"},
+        {"MIMIC [PLAYER]", "mimic", true, "CHARACTER"},
+        {"EXPLORE", "explore", false, "WORLD"},
+        {"AUTOPILOT", "autopilot", false, "WORLD"},
+        {"GOAL [TEXT]", "goal", true, "AI"}
     }
 
-    local innerWidth = panelWidth - 24
-    local gap = 4
+    local innerWidth = panelWidth - 34
+    local gap = 5
     local buttonWidth = (innerWidth - gap * 2) / 3
     local function RefreshQuickActions()
         local filter = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(quickSearch.Text))
         local visibleIndex = 0
         for _, item in ipairs(quickButtons) do
             local haystack = AI_FUNCTIONS.SafeLower(item.label .. " " .. item.command)
-            local visible = filter == "" or haystack:find(filter, 1, true) ~= nil
+            local categoryMatch = selectedCategory == "ALL" or item.category == selectedCategory
+            local searchMatch = filter == "" or haystack:find(filter, 1, true) ~= nil
+            local visible = categoryMatch and searchMatch
             item.button.Visible = visible
             if visible then
                 local row = math.floor(visibleIndex / 3)
                 local col = visibleIndex % 3
-                item.button.Position = UDim2.new(0, col * (buttonWidth + gap), 0, row * 23)
+                item.button.Position = UDim2.new(0, 5 + col * (buttonWidth + gap), 0, 5 + row * 25)
                 visibleIndex = visibleIndex + 1
             end
         end
-        quickScroll.CanvasSize = UDim2.new(0, 0, 0, math.ceil(visibleIndex / 3) * 23)
+        quickScroll.CanvasSize = UDim2.new(0, 0, 0, math.ceil(visibleIndex / 3) * 25 + 10)
         quickScroll.CanvasPosition = Vector2.new(0, 0)
+        sectionTitle.Text = (selectedCategory == "ALL" and "ALL COMMANDS" or (selectedCategory .. " COMMANDS")) .. "  •  " .. tostring(visibleIndex)
+    end
+
+    local function SetCategory(category)
+        selectedCategory = category
+        for name, button in pairs(categoryButtons) do
+            button.BackgroundColor3 = name == selectedCategory and Color3.fromRGB(49, 112, 184) or Color3.fromRGB(48, 57, 73)
+            button.TextColor3 = name == selectedCategory and Color3.new(1, 1, 1) or Color3.fromRGB(195, 205, 220)
+        end
+        RefreshQuickActions()
+    end
+
+    for index, category in ipairs(categories) do
+        local tab = Instance.new("TextButton")
+        tab.Name = "Category" .. category
+        tab.Size = UDim2.new(0, category == "PERMISSIONS" and 88 or (category == "CHARACTER" and 84 or 70), 0, 24)
+        tab.BackgroundColor3 = Color3.fromRGB(48, 57, 73)
+        tab.BorderSizePixel = 0
+        tab.Font = Enum.Font.GothamBold
+        tab.Text = category
+        tab.TextColor3 = Color3.fromRGB(195, 205, 220)
+        tab.TextSize = 8
+        tab.LayoutOrder = index
+        tab.Parent = categoryScroll
+        local tabCorner = Instance.new("UICorner") tabCorner.CornerRadius = UDim.new(0, 7) tabCorner.Parent = tab
+        categoryButtons[category] = tab
+        tab.MouseButton1Click:Connect(function() SetCategory(category) end)
     end
 
     for index, spec in ipairs(quickSpecs) do
         local b = Instance.new("TextButton")
         b.Name = "Quick" .. tostring(index)
-        b.Size = UDim2.new(0, buttonWidth, 0, 21)
-        b.BackgroundColor3 = Color3.fromRGB(61, 68, 84)
+        b.Size = UDim2.new(0, buttonWidth, 0, 22)
+        b.BackgroundColor3 = Color3.fromRGB(44, 55, 73)
         b.BorderSizePixel = 0
         b.Font = Enum.Font.GothamBold
         b.Text = spec[1]
-        b.TextColor3 = Color3.new(1, 1, 1)
+        b.TextColor3 = Color3.fromRGB(235, 241, 249)
         b.TextSize = 8
+        b.AutoButtonColor = true
         b.Parent = quickScroll
         local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, 6) c.Parent = b
         quickButtons[#quickButtons + 1] = {
             button = b,
             label = spec[1],
             command = spec[2],
-            needsInput = spec[3] == true
+            needsInput = spec[3] == true,
+            category = spec[4]
         }
     end
     quickSearch:GetPropertyChangedSignal("Text"):Connect(RefreshQuickActions)
-    RefreshQuickActions()
+    SetCategory("GENERAL")
 
     local responseTitle = Instance.new("TextLabel")
     responseTitle.BackgroundTransparency = 1
-    responseTitle.Position = UDim2.new(0, 12, 0, 251)
-    responseTitle.Size = UDim2.new(1, -24, 0, 14)
+    local responseTitleY = 216 + quickListHeight + 5
+    responseTitle.Position = UDim2.new(0, 12, 0, responseTitleY)
+    responseTitle.Size = UDim2.new(1, -24, 0, 13)
     responseTitle.Font = Enum.Font.GothamBold
     responseTitle.Text = "GROQ RESPONSE"
-    responseTitle.TextColor3 = Color3.fromRGB(190, 198, 212)
+    responseTitle.TextColor3 = Color3.fromRGB(190, 205, 224)
     responseTitle.TextSize = 9
     responseTitle.TextXAlignment = Enum.TextXAlignment.Left
     responseTitle.Parent = panel
 
     local outputFrame = Instance.new("ScrollingFrame")
     outputFrame.Name = "Response"
-    outputFrame.Position = UDim2.new(0, 12, 0, 269)
-    outputFrame.Size = UDim2.new(1, -24, 1, -281)
-    outputFrame.BackgroundColor3 = Color3.fromRGB(35, 40, 51)
+    local responseY = responseTitleY + 16
+    outputFrame.Position = UDim2.new(0, 12, 0, responseY)
+    outputFrame.Size = UDim2.new(1, -24, 1, -(responseY + 10))
+    outputFrame.BackgroundColor3 = Color3.fromRGB(29, 35, 47)
     outputFrame.BorderSizePixel = 0
-    outputFrame.ScrollBarThickness = 4
+    outputFrame.ScrollBarThickness = 3
     outputFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
     outputFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
     outputFrame.Parent = panel
-    local outputCorner = Instance.new("UICorner") outputCorner.CornerRadius = UDim.new(0, 7) outputCorner.Parent = outputFrame
-    local outputPad = Instance.new("UIPadding") outputPad.PaddingLeft = UDim.new(0, 9) outputPad.PaddingRight = UDim.new(0, 9) outputPad.PaddingTop = UDim.new(0, 8) outputPad.PaddingBottom = UDim.new(0, 8) outputPad.Parent = outputFrame
+    local outputCorner = Instance.new("UICorner") outputCorner.CornerRadius = UDim.new(0, 8) outputCorner.Parent = outputFrame
+    local outputPad = Instance.new("UIPadding") outputPad.PaddingLeft = UDim.new(0, 8) outputPad.PaddingRight = UDim.new(0, 8) outputPad.PaddingTop = UDim.new(0, 7) outputPad.PaddingBottom = UDim.new(0, 7) outputPad.Parent = outputFrame
 
     local outputLabel = Instance.new("TextLabel")
     outputLabel.Name = "ResponseText"
@@ -6186,7 +6347,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         end
     end)
 
-    print("[AI] Groq Menu ready. Tap the AI button in the upper-left corner to open it.")
+    print("[AI] Groq Menu ready. Square AI button opens the section-based menu; economy routing is enabled for simple questions.")
     return true
 end
 
