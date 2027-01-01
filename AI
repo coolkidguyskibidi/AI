@@ -5681,27 +5681,29 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local camera = Workspace.CurrentCamera
     local viewport = camera and camera.ViewportSize or Vector2.new(900, 600)
-    local panelWidth = math.max(320, math.min(1360, viewport.X - 20))
-    local panelHeight = math.max(260, math.min(780, viewport.Y - 20))
-    local wideLayout = panelWidth >= 760
+    -- Keep the dashboard comfortably inside the visible screen instead of
+    -- stretching almost edge-to-edge. The caps also make desktop layout calmer.
+    local panelWidth = math.max(300, math.min(1180, math.floor(viewport.X * 0.90)))
+    local panelHeight = math.max(286, math.min(600, math.floor(viewport.Y * 0.88)))
+    local wideLayout = panelWidth >= 900
 
     -- Square floating launcher, styled to match the purple dashboard reference.
     local launcher = Instance.new("TextButton")
     launcher.Name = "GroqMenuButton"
-    launcher.Position = UDim2.new(0, 16, 0, 82)
-    launcher.Size = UDim2.fromOffset(56, 56)
+    launcher.Position = UDim2.new(0, 12, 0, 68)
+    launcher.Size = UDim2.fromOffset(46, 46)
     launcher.BackgroundColor3 = Color3.fromRGB(64, 34, 145)
     launcher.BorderSizePixel = 0
     launcher.Font = Enum.Font.GothamBlack
     launcher.Text = "✦\nAI"
     launcher.TextColor3 = Color3.fromRGB(255, 255, 255)
-    launcher.TextSize = 17
+    launcher.TextSize = 14
     launcher.TextWrapped = true
     launcher.AutoButtonColor = true
     launcher.Parent = gui
     activeGroqLauncher = launcher
     local launcherCorner = Instance.new("UICorner")
-    launcherCorner.CornerRadius = UDim.new(0, 12)
+    launcherCorner.CornerRadius = UDim.new(0, 10)
     launcherCorner.Parent = launcher
     local launcherGradient = Instance.new("UIGradient")
     launcherGradient.Color = ColorSequence.new({
@@ -5712,7 +5714,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     launcherGradient.Parent = launcher
     local launcherStroke = Instance.new("UIStroke")
     launcherStroke.Color = Color3.fromRGB(174, 119, 255)
-    launcherStroke.Thickness = 2
+    launcherStroke.Thickness = 1.5
     launcherStroke.Parent = launcher
 
     -- Main dashboard panel.
@@ -5745,7 +5747,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     -- Dashboard header.
     local header = Instance.new("Frame")
     header.Name = "DashboardHeader"
-    header.Size = UDim2.new(1, 0, 0, 52)
+    header.Size = UDim2.new(1, 0, 0, wideLayout and 50 or 40)
     header.BackgroundColor3 = Color3.fromRGB(28, 16, 77)
     header.BorderSizePixel = 0
     header.Parent = panel
@@ -5762,8 +5764,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local logo = Instance.new("TextLabel")
     logo.BackgroundColor3 = Color3.fromRGB(87, 44, 197)
-    logo.Position = UDim2.new(0, 10, 0, 7)
-    logo.Size = UDim2.fromOffset(38, 38)
+    logo.Position = UDim2.new(0, 9, 0, wideLayout and 6 or 4)
+    logo.Size = UDim2.fromOffset(wideLayout and 36 or 32, wideLayout and 36 or 32)
     logo.Font = Enum.Font.GothamBlack
     logo.Text = "AI"
     logo.TextColor3 = Color3.new(1, 1, 1)
@@ -5775,23 +5777,23 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local title = Instance.new("TextLabel")
     title.BackgroundTransparency = 1
-    title.Position = UDim2.new(0, 56, 0, 4)
-    title.Size = UDim2.new(0, wideLayout and 250 or 110, 0, 24)
+    title.Position = UDim2.new(0, 51, 0, 3)
+    title.Size = UDim2.new(0, wideLayout and 230 or 105, 0, 21)
     title.Font = Enum.Font.GothamBlack
     title.Text = "Roblox AI"
     title.TextColor3 = Color3.fromRGB(255, 255, 255)
-    title.TextSize = wideLayout and 20 or 14
+    title.TextSize = wideLayout and 18 or 12
     title.TextXAlignment = Enum.TextXAlignment.Left
     title.Parent = header
 
     local subtitle = Instance.new("TextLabel")
     subtitle.BackgroundTransparency = 1
-    subtitle.Position = UDim2.new(0, 57, 0, 27)
-    subtitle.Size = UDim2.new(0, wideLayout and 260 or 115, 0, 16)
+    subtitle.Position = UDim2.new(0, 52, 0, 23)
+    subtitle.Size = UDim2.new(0, wideLayout and 240 or 108, 0, 13)
     subtitle.Font = Enum.Font.Gotham
     subtitle.Text = wideLayout and "Your Personal Helper Friend!" or "Your AI Helper"
     subtitle.TextColor3 = Color3.fromRGB(204, 189, 255)
-    subtitle.TextSize = wideLayout and 10 or 8
+    subtitle.TextSize = wideLayout and 9 or 7
     subtitle.TextXAlignment = Enum.TextXAlignment.Left
     subtitle.Parent = header
 
@@ -5857,9 +5859,9 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     closeCorner.Parent = closeButton
 
     -- Layout measurements change for portrait / narrow screens.
-    local headerBottom = 58
-    local leftWidth = wideLayout and 122 or 0
-    local rightWidth = wideLayout and 164 or 0
+    local headerBottom = wideLayout and 54 or 42
+    local leftWidth = wideLayout and 116 or 0
+    local rightWidth = wideLayout and 154 or 0
     local sideX = 10
     local centerX = wideLayout and (sideX + leftWidth + 10) or 10
     local rightX = panelWidth - rightWidth - 10
@@ -5947,7 +5949,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local searchBox = Instance.new("TextBox")
     searchBox.Name = "CommandSearch"
     searchBox.Position = UDim2.new(0, centerX, 0, headerBottom)
-    searchBox.Size = UDim2.new(0, centerWidth, 0, 27)
+    searchBox.Size = UDim2.new(0, centerWidth, 0, wideLayout and 26 or 22)
     searchBox.BackgroundColor3 = Color3.fromRGB(25, 20, 63)
     searchBox.BorderSizePixel = 0
     searchBox.ClearTextOnFocus = false
@@ -5973,8 +5975,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     if not wideLayout then
         compactTabs = Instance.new("ScrollingFrame")
         compactTabs.Name = "CategoryTabs"
-        compactTabs.Position = UDim2.new(0, 10, 0, headerBottom + 31)
-        compactTabs.Size = UDim2.new(1, -20, 0, 27)
+        compactTabs.Position = UDim2.new(0, 10, 0, headerBottom + 24)
+        compactTabs.Size = UDim2.new(1, -20, 0, 22)
         compactTabs.BackgroundTransparency = 1
         compactTabs.BorderSizePixel = 0
         compactTabs.ScrollBarThickness = 0
@@ -5989,7 +5991,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         for _, category in ipairs(categoryList) do
             local tab = Instance.new("TextButton")
             tab.Name = "Tab" .. category
-            tab.Size = UDim2.new(0, category == "PERMISSIONS" and 80 or 66, 0, 24)
+            tab.Size = UDim2.new(0, category == "PERMISSIONS" and 76 or 62, 0, 20)
             tab.BackgroundColor3 = category == "ALL" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
             tab.BorderSizePixel = 0
             tab.Font = Enum.Font.GothamBold
@@ -6004,10 +6006,12 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         end
     end
 
-    local topContentY = wideLayout and (headerBottom + 34) or (headerBottom + 63)
-    local footerInputY = panelHeight - (wideLayout and 104 or 145)
-    local footerOutputY = panelHeight - (wideLayout and 62 or 72)
-    local contentHeight = math.max(48, footerInputY - topContentY - 7)
+    local topContentY = wideLayout and (headerBottom + 31) or (headerBottom + 49)
+    local compactModelY = panelHeight - 144
+    local footerInputY = panelHeight - (wideLayout and 100 or 113)
+    local footerOutputY = panelHeight - (wideLayout and 60 or 60)
+    local contentBottomY = wideLayout and (footerInputY - 7) or (compactModelY - 7)
+    local contentHeight = math.max(24, contentBottomY - topContentY)
 
     local commandScroll = Instance.new("ScrollingFrame")
     commandScroll.Name = "CommandCards"
@@ -6037,7 +6041,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
     inputBox.Position = UDim2.new(0, centerX, 0, footerInputY)
-    inputBox.Size = UDim2.new(0, math.max(120, centerWidth - 100), 0, 34)
+    inputBox.Size = UDim2.new(0, math.max(120, centerWidth - 100), 0, wideLayout and 32 or 26)
     inputBox.BackgroundColor3 = Color3.fromRGB(23, 19, 58)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
@@ -6602,13 +6606,13 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         askGradient.Color = ColorSequence.new(Color3.fromRGB(138, 53, 255), Color3.fromRGB(74, 39, 189))
         askGradient.Parent = askButton
     else
-        -- Compact portrait layout keeps model/economy controls visible without a right column.
+        -- Compact layout: reserve separate rows for model/economy, input, Ask AI, and response.
         local compactModelLabel = makeSmallLabel(panel, "ModelSectionTitle",
-            UDim2.new(0, 10, 0, panelHeight - 181), UDim2.new(0, 46, 0, 22),
+            UDim2.new(0, 10, 0, compactModelY), UDim2.new(0, 42, 0, 20),
             "MODEL", Color3.fromRGB(205, 187, 255), 8, true)
         local getMainModel
         getMainModel, modelButton = AI_FUNCTIONS.CreateModelPicker(panel, "MainModelSelector", MODEL,
-            UDim2.new(0, 60, 0, panelHeight - 181), UDim2.new(0.55, -65, 0, 24), 2, function(selectedModel)
+            UDim2.new(0, 56, 0, compactModelY), UDim2.new(0.55, -62, 0, 21), 2, function(selectedModel)
                 MODEL = selectedModel
                 pcall(function()
                     if type(writefile) == "function" then writefile(MODEL_FILE, selectedModel) end
@@ -6616,8 +6620,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
             end)
         economyButton = Instance.new("TextButton")
         economyButton.Name = "EconomyModeToggle"
-        economyButton.Position = UDim2.new(0.58, 0, 0, panelHeight - 181)
-        economyButton.Size = UDim2.new(0.42, -10, 0, 24)
+        economyButton.Position = UDim2.new(0.58, 0, 0, compactModelY)
+        economyButton.Size = UDim2.new(0.42, -10, 0, 21)
         economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
         economyButton.BorderSizePixel = 0
         economyButton.Font = Enum.Font.GothamBold
@@ -6634,8 +6638,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         end)
         askButton = Instance.new("TextButton")
         askButton.Name = "AskGroq"
-        askButton.Position = UDim2.new(0, 10, 0, panelHeight - 108)
-        askButton.Size = UDim2.new(1, -20, 0, 24)
+        askButton.Position = UDim2.new(0, 10, 0, panelHeight - 86)
+        askButton.Size = UDim2.new(1, -20, 0, 20)
         askButton.BackgroundColor3 = Color3.fromRGB(108, 46, 235)
         askButton.BorderSizePixel = 0
         askButton.Font = Enum.Font.GothamBold
@@ -6654,8 +6658,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local runCommandButton = Instance.new("TextButton")
     runCommandButton.Name = "RunAICommand"
-    runCommandButton.Position = UDim2.new(0, centerX + centerWidth - 92, 0, footerInputY + 4)
-    runCommandButton.Size = UDim2.fromOffset(84, 26)
+    runCommandButton.Position = UDim2.new(0, centerX + centerWidth - 92, 0, footerInputY + (wideLayout and 3 or 1))
+    runCommandButton.Size = UDim2.fromOffset(84, wideLayout and 25 or 24)
     runCommandButton.BackgroundColor3 = Color3.fromRGB(78, 51, 170)
     runCommandButton.BorderSizePixel = 0
     runCommandButton.Font = Enum.Font.GothamBold
