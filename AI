@@ -138,8 +138,6 @@ local API_URL = "https://api.groq.com/openai/v1/chat/completions"
 local GROQ_MODEL_OPTIONS = {
     { id = "openai/gpt-oss-20b", label = "GPT-OSS 20B (Web + Math)" },
     { id = "openai/gpt-oss-120b", label = "GPT-OSS 120B (Web + Math)" },
-    { id = "llama-3.3-70b-versatile", label = "Llama 3.3 70B" },
-    { id = "llama-3.1-8b-instant", label = "Llama 3.1 8B Instant" },
     { id = "qwen/qwen3.8-27b", label = "Qwen 3.8 27B" }
 }
 local MODEL = "openai/gpt-oss-20b"
@@ -1148,6 +1146,12 @@ AI_FUNCTIONS.GroqRequest = function(messages, maxTokens, options)
                 end
             elseif statusCode and statusCode >= 400 then
                 local shortBody = type(responseBody) == "string" and responseBody:gsub("[%c]", " "):sub(1, 180) or ""
+                local bodyLower = shortBody:lower()
+                if (statusCode == 400 or statusCode == 403 or statusCode == 404)
+                    and bodyLower:find("model", 1, true)
+                    and (bodyLower:find("access", 1, true) or bodyLower:find("not found", 1, true) or bodyLower:find("does not exist", 1, true)) then
+                    error("GROQ_MODEL_UNAVAILABLE: " .. tostring(requestModel) .. " is unavailable to this key/project. Open Model Section and choose GPT-OSS 20B.")
+                end
                 error("Groq HTTP " .. tostring(statusCode) .. ": " .. shortBody)
             else
                 if type(responseBody) ~= "string" or responseBody == "" then
@@ -1558,14 +1562,11 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
     local isSimpleQuestion = isQuickPing or AI_FUNCTIONS.IsSimpleQuestion(question)
     local awarenessContext = AI_FUNCTIONS.BuildAwarenessContext(question, speaker)
 
-    -- Groq's built-in browser_search and code_interpreter currently require GPT-OSS.
-    -- If another model is selected, temporarily use GPT-OSS 20B for that tool-assisted request.
+    -- Always honor the model selected in the Model Section.
+    -- Economy Mode changes prompt/context/output size only; it never changes the model ID.
     local requestModel = MODEL
-    -- Economy routing: simple replies use the existing low-cost 8B option.
-    -- Respect the selected model for detailed answers and all tool-assisted requests.
-    if economyModeEnabled and isSimpleQuestion and not needsWebSearch and not needsCode then
-        requestModel = "llama-3.1-8b-instant"
-    end
+    -- Groq's built-in browser_search and code_interpreter currently require GPT-OSS.
+    -- For those explicit tool requests only, use GPT-OSS 20B if the chosen model lacks built-in tools.
     local supportsGroqBuiltinTools = requestModel == "openai/gpt-oss-20b" or requestModel == "openai/gpt-oss-120b"
     if (needsWebSearch or needsCode) and not supportsGroqBuiltinTools then
         requestModel = "openai/gpt-oss-20b"
@@ -1585,23 +1586,43 @@ AI_FUNCTIONS.AskAI = function(question, speaker, isNaughty)
         reasoningEffort = ((needsCode or needsWebSearch) and "low") or "low"
     }
 
+    local promptContext = awarenessContext
+    if economyModeEnabled and promptContext and #promptContext > 1200 then
+        promptContext = promptContext:sub(1, 1197) .. "..."
+    end
+
+    local baseSystemPrompt
+    if isSimpleQuestion then
+        baseSystemPrompt = "You are a helpful assistant. Answer this simple question in one short, accurate sentence. No introduction or follow-up."
+    elseif economyModeEnabled then
+        baseSystemPrompt = "You are a concise Roblox and general assistant. Answer accurately and directly. Use brief steps only when needed. Do not invent game facts. Game context is limited to replicated information; never guess hidden inventories or unseen objects. Use visible non-combat tools only. Stay accurate for serious topics."
+    else
+        baseSystemPrompt = "You are a helpful Roblox and general assistant. Be accurate and direct. Explain complex questions with concise steps. For math, calculate carefully and use code execution only when genuinely useful. For current facts or explicit research requests, use browser search and summarize reliable recent sources. Game context is limited to replicated information; never guess hidden inventories or unseen objects. Keep player-tool details to visible non-combat tools. Never invent facts. Be playful only for harmless naughty-list conversations; never give false serious advice."
+    end
+
     local messages = {
         {
             role = "system",
-            content = (isSimpleQuestion and "You are a helpful assistant. Answer this simple question in one short, accurate sentence, ideally under 60 characters. No introduction or follow-up." or [[You are a helpful Roblox and general assistant. Be accurate and direct. Explain complex questions with concise steps. For math, calculate carefully and use code execution only when genuinely useful. For current facts or explicit research requests, use browser search and summarize reliable recent sources. Game context is limited to replicated information; never guess hidden inventories or unseen objects. Keep player-tool details to visible non-combat tools. Never invent facts. Be playful only for harmless naughty-list conversations; never give false serious advice.]])
-            .. (needsWebSearch and "\nWEB SEARCH: search current trustworthy sources and mention dates and source names." or "")
-            .. (needsCode and "\nMATH: use code execution for non-trivial calculations, then explain briefly." or "")
-            .. (isNaughty and "\nKeep harmless topics cheeky; stay accurate for serious topics." or "")
-            .. (awarenessContext and "\nGAME CONTEXT:\n" .. awarenessContext or "")
+            content = baseSystemPrompt
+                .. (needsWebSearch and "\nWEB SEARCH: search current trustworthy sources and mention dates and source names." or "")
+                .. (needsCode and "\nMATH: use code execution for non-trivial calculations, then explain briefly." or "")
+                .. (isNaughty and "\nKeep harmless topics cheeky; stay accurate for serious topics." or "")
+                .. (promptContext and "\nGAME CONTEXT:\n" .. promptContext or "")
         },
         { role = "user", content = AI_FUNCTIONS.GetPlayerName(speaker) .. ": " .. question }
     }
 
     local answerParts = {}
-    -- More room for GPT-OSS to finish the final message, with at most one
-    -- continuation so a single question does not generate a burst of requests.
+    -- Keep continuations bounded to control usage while allowing detailed answers to finish.
     local maxContinuations = isSimpleQuestion and 0 or 1
-    local tokenBudget = isSimpleQuestion and 64 or ((needsWebSearch or needsCode) and 1100 or 850)
+    local tokenBudget
+    if isSimpleQuestion then
+        tokenBudget = economyModeEnabled and 48 or 64
+    elseif needsWebSearch or needsCode then
+        tokenBudget = economyModeEnabled and 800 or 1100
+    else
+        tokenBudget = economyModeEnabled and 620 or 850
+    end
     for attempt = 1, maxContinuations + 1 do
         local part, finishReason = AI_FUNCTIONS.GroqRequest(messages, tokenBudget, requestOptions)
         AI_FUNCTIONS.Append(answerParts, part)
@@ -1655,6 +1676,8 @@ AI_FUNCTIONS.StartQuestionWorker = function()
                     friendlyError = problem:match("GROQ_EMPTY_FINAL:%s*(.*)") or "Groq did not return a final answer. Try GPT-OSS 20B with Low reasoning."
                 elseif problem:find("GROQ_TOOL_PENDING:", 1, true) then
                     friendlyError = problem:match("GROQ_TOOL_PENDING:%s*(.*)") or "Groq completed a tool step but did not return the final answer."
+                elseif problem:find("GROQ_MODEL_UNAVAILABLE:", 1, true) then
+                    friendlyError = problem:match("GROQ_MODEL_UNAVAILABLE:%s*(.*)") or "That model is not available to this Groq key. Choose GPT-OSS 20B in Model Section."
                 elseif problem:find("API key", 1, true) then
                     friendlyError = "My Groq key is not configured. Open the Groq Menu and check your key."
                 elseif problem:find("HTTP request function", 1, true) then
@@ -5860,36 +5883,38 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     -- Layout measurements change for portrait / narrow screens.
     local headerBottom = wideLayout and 54 or 42
-    local leftWidth = wideLayout and 116 or 0
-    local rightWidth = wideLayout and 154 or 0
     local sideX = 10
-    local centerX = wideLayout and (sideX + leftWidth + 10) or 10
+    -- Keep the vertical category rail on phones and desktop alike.
+    local leftWidth = wideLayout and 116 or (panelWidth <= 360 and 78 or 88)
+    local rightWidth = wideLayout and 154 or 0
+    local centerX = sideX + leftWidth + 8
     local rightX = panelWidth - rightWidth - 10
-    local centerWidth = wideLayout and (rightX - centerX - 10) or (panelWidth - 20)
+    local centerWidth = wideLayout and (rightX - centerX - 10) or (panelWidth - centerX - 10)
 
     -- Left navigation rail (dashboard layout).
-    local categoryList = {"ALL", "GENERAL", "PLAYER", "CHARACTER", "VISUAL", "WORLD", "SERVER", "AI", "UTILITY", "PERMISSIONS"}
+    local categoryList = {"AI CHAT", "GENERAL", "PLAYER", "CHARACTER", "VISUAL", "WORLD", "SERVER", "AI", "UTILITY", "PERMISSIONS", "ALL"}
     local categoryTitles = {
-        ALL = "All Commands", GENERAL = "General", PLAYER = "Player",
+        ["AI CHAT"] = "Home", ALL = "Browse", GENERAL = "General", PLAYER = "Player",
         CHARACTER = "Character", VISUAL = "Visual", WORLD = "World",
-        SERVER = "Server", AI = "AI", UTILITY = "Utility", PERMISSIONS = "Permissions"
+        SERVER = "Server", AI = "AI Commands", UTILITY = "Utility", PERMISSIONS = "Permissions"
     }
+    -- Unified purple palette across every command category.
     local categoryColors = {
-        GENERAL = Color3.fromRGB(37, 178, 255),
-        PLAYER = Color3.fromRGB(58, 226, 133),
-        CHARACTER = Color3.fromRGB(177, 79, 255),
-        VISUAL = Color3.fromRGB(255, 202, 55),
-        WORLD = Color3.fromRGB(63, 225, 142),
-        SERVER = Color3.fromRGB(255, 133, 68),
-        AI = Color3.fromRGB(35, 216, 226),
-        UTILITY = Color3.fromRGB(240, 79, 190),
-        PERMISSIONS = Color3.fromRGB(157, 77, 255),
-        ALL = Color3.fromRGB(171, 118, 255)
+        ["AI CHAT"] = Color3.fromRGB(207, 164, 255),
+        GENERAL = Color3.fromRGB(179, 132, 255),
+        PLAYER = Color3.fromRGB(155, 112, 235),
+        CHARACTER = Color3.fromRGB(188, 112, 255),
+        VISUAL = Color3.fromRGB(203, 157, 255),
+        WORLD = Color3.fromRGB(146, 104, 224),
+        SERVER = Color3.fromRGB(131, 91, 205),
+        AI = Color3.fromRGB(218, 180, 255),
+        UTILITY = Color3.fromRGB(169, 119, 231),
+        PERMISSIONS = Color3.fromRGB(139, 91, 221),
+        ALL = Color3.fromRGB(190, 142, 255)
     }
-    local activeCategory = "ALL"
+    local activeCategory = "AI CHAT"
     local navButtons = {}
 
-    if wideLayout then
         local navFrame = Instance.new("Frame")
         navFrame.Name = "CategorySidebar"
         navFrame.Position = UDim2.new(0, sideX, 0, headerBottom)
@@ -5906,7 +5931,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         navHeader.Position = UDim2.new(0, 9, 0, 6)
         navHeader.Size = UDim2.new(1, -18, 0, 18)
         navHeader.Font = Enum.Font.GothamBold
-        navHeader.Text = "COMMANDS"
+        navHeader.Text = "COMMAND SECTIONS"
         navHeader.TextColor3 = Color3.fromRGB(194, 180, 255)
         navHeader.TextSize = 9
         navHeader.TextXAlignment = Enum.TextXAlignment.Left
@@ -5919,20 +5944,20 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         navScroll.BackgroundTransparency = 1
         navScroll.BorderSizePixel = 0
         navScroll.ScrollBarThickness = 2
-        navScroll.CanvasSize = UDim2.new(0, 0, 0, #categoryList * 32)
+        navScroll.CanvasSize = UDim2.new(0, 0, 0, #categoryList * 32 + 4)
         navScroll.Parent = navFrame
 
         for index, category in ipairs(categoryList) do
             local nav = Instance.new("TextButton")
             nav.Name = "Nav" .. category
             nav.Position = UDim2.new(0, 0, 0, (index - 1) * 32)
-            nav.Size = UDim2.new(1, 0, 0, 28)
-            nav.BackgroundColor3 = category == "ALL" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
+            nav.Size = UDim2.new(1, 0, 0, 29)
+            nav.BackgroundColor3 = category == "AI CHAT" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
             nav.BorderSizePixel = 0
             nav.Font = Enum.Font.GothamSemibold
-            nav.Text = (category == "ALL" and "▦  " or "•  ") .. categoryTitles[category]
+            nav.Text = (category == "AI CHAT" and "⌂  " or (category == "ALL" and "▦  " or "›  ")) .. categoryTitles[category]
             nav.TextColor3 = Color3.fromRGB(239, 236, 255)
-            nav.TextSize = 9
+            nav.TextSize = wideLayout and 9 or 8
             nav.TextXAlignment = Enum.TextXAlignment.Left
             nav.Parent = navScroll
             local navPad = Instance.new("UIPadding")
@@ -5943,7 +5968,6 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
             navCorner2.Parent = nav
             navButtons[category] = nav
         end
-    end
 
     -- Center command area.
     local searchBox = Instance.new("TextBox")
@@ -5970,46 +5994,11 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     searchPadding.PaddingLeft = UDim.new(0, 9)
     searchPadding.Parent = searchBox
 
-    -- In compact portrait mode, category tabs replace the left navigation rail.
-    local compactTabs = nil
-    if not wideLayout then
-        compactTabs = Instance.new("ScrollingFrame")
-        compactTabs.Name = "CategoryTabs"
-        compactTabs.Position = UDim2.new(0, 10, 0, headerBottom + 24)
-        compactTabs.Size = UDim2.new(1, -20, 0, 22)
-        compactTabs.BackgroundTransparency = 1
-        compactTabs.BorderSizePixel = 0
-        compactTabs.ScrollBarThickness = 0
-        compactTabs.ScrollingDirection = Enum.ScrollingDirection.X
-        compactTabs.AutomaticCanvasSize = Enum.AutomaticSize.X
-        compactTabs.CanvasSize = UDim2.new(0, 0, 0, 0)
-        compactTabs.Parent = panel
-        local tabLayout = Instance.new("UIListLayout")
-        tabLayout.FillDirection = Enum.FillDirection.Horizontal
-        tabLayout.Padding = UDim.new(0, 4)
-        tabLayout.Parent = compactTabs
-        for _, category in ipairs(categoryList) do
-            local tab = Instance.new("TextButton")
-            tab.Name = "Tab" .. category
-            tab.Size = UDim2.new(0, category == "PERMISSIONS" and 76 or 62, 0, 20)
-            tab.BackgroundColor3 = category == "ALL" and Color3.fromRGB(103, 42, 226) or Color3.fromRGB(28, 24, 62)
-            tab.BorderSizePixel = 0
-            tab.Font = Enum.Font.GothamBold
-            tab.Text = categoryTitles[category]
-            tab.TextColor3 = Color3.fromRGB(241, 237, 255)
-            tab.TextSize = 8
-            tab.Parent = compactTabs
-            local tc = Instance.new("UICorner")
-            tc.CornerRadius = UDim.new(0, 6)
-            tc.Parent = tab
-            navButtons[category] = tab
-        end
-    end
-
-    local topContentY = wideLayout and (headerBottom + 31) or (headerBottom + 49)
-    local compactModelY = panelHeight - 144
-    local footerInputY = panelHeight - (wideLayout and 100 or 113)
-    local footerOutputY = panelHeight - (wideLayout and 60 or 60)
+    local topContentY = headerBottom + 31
+    -- Compact layout gets its own model row and economy row below the command list.
+    local compactModelY = panelHeight - 165
+    local footerInputY = panelHeight - (wideLayout and 100 or 111)
+    local footerOutputY = panelHeight - 60
     local contentBottomY = wideLayout and (footerInputY - 7) or (compactModelY - 7)
     local contentHeight = math.max(24, contentBottomY - topContentY)
 
@@ -6041,7 +6030,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     local inputBox = Instance.new("TextBox")
     inputBox.Name = "QuestionOrCommand"
     inputBox.Position = UDim2.new(0, centerX, 0, footerInputY)
-    inputBox.Size = UDim2.new(0, math.max(120, centerWidth - 100), 0, wideLayout and 32 or 26)
+    inputBox.Size = UDim2.new(0, math.max(100, centerWidth - 82), 0, wideLayout and 32 or 26)
     inputBox.BackgroundColor3 = Color3.fromRGB(23, 19, 58)
     inputBox.BorderSizePixel = 0
     inputBox.ClearTextOnFocus = false
@@ -6342,10 +6331,11 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local renderCategory
     local setCategory
+    local updateSectionControls = nil
     local function renderAllCategoryCards(filter)
         local filteredCategories = {}
         for _, category in ipairs(categoryList) do
-            if category ~= "ALL" then
+            if category ~= "ALL" and category ~= "AI CHAT" then
                 local items = {}
                 for _, spec in ipairs(quickSpecs) do
                     if spec[4] == category then
@@ -6426,6 +6416,65 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     renderCategory = function(category, filter)
         clearCommandCards()
         filter = AI_FUNCTIONS.SafeLower(AI_FUNCTIONS.Trim(filter or ""))
+        if category == "AI CHAT" then
+            local home = Instance.new("Frame")
+            home.Name = "AIChatWorkspace"
+            home.Position = UDim2.new(0, 4, 0, 4)
+            home.Size = UDim2.new(1, -8, 0, math.min(176, math.max(126, contentHeight - 8)))
+            home.BackgroundColor3 = Color3.fromRGB(28, 20, 67)
+            home.BorderSizePixel = 0
+            home.Parent = commandScroll
+            local homeCorner = Instance.new("UICorner")
+            homeCorner.CornerRadius = UDim.new(0, 12)
+            homeCorner.Parent = home
+            local homeStroke = Instance.new("UIStroke")
+            homeStroke.Color = Color3.fromRGB(135, 82, 224)
+            homeStroke.Transparency = 0.18
+            homeStroke.Parent = home
+            local homeTitle = makeSmallLabel(home, "AIChatTitle", UDim2.new(0, 14, 0, 12), UDim2.new(1, -28, 0, 24),
+                "AI CHAT", Color3.fromRGB(221, 194, 255), 15, true)
+            local homeSubtitle = makeSmallLabel(home, "AIChatSubtitle", UDim2.new(0, 14, 0, 40), UDim2.new(1, -28, 0, 30),
+                "Ask Groq a question, get help with math, or research a topic.", Color3.fromRGB(194, 181, 224), 9, false)
+            homeSubtitle.TextWrapped = true
+            local aiActionSpecs = {
+                {"ASK ANYTHING", ""},
+                {"WEB SEARCH", "Search the web for "},
+                {"MATH HELP", "Calculate "}
+            }
+            local actionGap = 6
+            local actionWidth = (centerWidth - 38 - actionGap * 2) / 3
+            for index, action in ipairs(aiActionSpecs) do
+                local actionButton = Instance.new("TextButton")
+                actionButton.Name = "AIChatShortcut" .. tostring(index)
+                actionButton.Position = UDim2.new(0, 14 + (index - 1) * (actionWidth + actionGap), 0, 82)
+                actionButton.Size = UDim2.new(0, actionWidth, 0, 28)
+                actionButton.BackgroundColor3 = Color3.fromRGB(83, 48, 158)
+                actionButton.BorderSizePixel = 0
+                actionButton.Font = Enum.Font.GothamBold
+                actionButton.Text = action[1]
+                actionButton.TextColor3 = Color3.fromRGB(250, 246, 255)
+                actionButton.TextSize = 8
+                actionButton.TextWrapped = true
+                actionButton.Parent = home
+                local actionCorner = Instance.new("UICorner")
+                actionCorner.CornerRadius = UDim.new(0, 7)
+                actionCorner.Parent = actionButton
+                actionButton.MouseButton1Click:Connect(function()
+                    inputBox.Text = action[2]
+                    if action[2] == "" then
+                        setOutput("AI Chat is ready. Type your question below and tap ASK AI.")
+                    else
+                        setOutput("Add your topic or equation, then tap ASK AI.")
+                    end
+                    pcall(function() inputBox:CaptureFocus() end)
+                end)
+            end
+            local homeHint = makeSmallLabel(home, "AIChatHint", UDim2.new(0, 14, 0, 120), UDim2.new(1, -28, 0, 20),
+                "Your conversation appears in the response panel below.", Color3.fromRGB(166, 147, 203), 8, false)
+            homeHint.TextWrapped = true
+            commandScroll.CanvasSize = UDim2.new(0, 0, 0, home.Size.Y.Offset + 12)
+            return
+        end
         if category == "ALL" then
             renderAllCategoryCards(filter)
             return
@@ -6483,6 +6532,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
             button.TextColor3 = selected and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(224, 218, 244)
         end
         renderCategory(activeCategory, searchBox.Text)
+        if updateSectionControls then updateSectionControls(activeCategory) end
     end
 
     for category, button in pairs(navButtons) do
@@ -6491,7 +6541,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     searchBox:GetPropertyChangedSignal("Text"):Connect(function()
         renderCategory(activeCategory, searchBox.Text)
     end)
-    setCategory("ALL")
+    setCategory("AI CHAT")
 
     -- Right-side Quick Info / Model / Economy panel, as in the mockup.
     local rightPanel = nil
@@ -6521,7 +6571,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         quickInfoText.Position = UDim2.new(0, 10, 0, 29)
         quickInfoText.Size = UDim2.new(1, -20, 0, compactRight and 55 or 94)
         quickInfoText.Font = Enum.Font.Gotham
-        quickInfoText.Text = compactRight and "• Smarter AI\n• Web + Math\n• Less Credits" or "• Smarter AI\n• Web Search\n• Math Support\n• Less Credits\n• Short Answers"
+        quickInfoText.Text = compactRight and "• AI Chat + Commands\n• Web + Math\n• Fewer Tokens" or "• Separate AI Chat\n• Command Sections\n• Web Search + Math\n• Economy: fewer tokens"
         quickInfoText.TextColor3 = Color3.fromRGB(224, 217, 245)
         quickInfoText.TextSize = 9
         quickInfoText.TextXAlignment = Enum.TextXAlignment.Left
@@ -6553,7 +6603,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         local economyTitleY = compactRight and 148 or 205
         local economyButtonY = compactRight and 166 or 227
         makeSmallLabel(rightPanel, "EconomyTitle", UDim2.new(0, 10, 0, economyTitleY), UDim2.new(1, -20, 0, 18),
-            "◈ Economy Mode", Color3.fromRGB(174, 255, 169), 10, true)
+            "◈ Economy Mode", Color3.fromRGB(205, 170, 255), 10, true)
         economyButton = Instance.new("TextButton")
         economyButton.Name = "EconomyModeToggle"
         economyButton.Position = UDim2.new(0, 9, 0, economyButtonY)
@@ -6561,7 +6611,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
         economyButton.BorderSizePixel = 0
         economyButton.Font = Enum.Font.GothamBold
-        economyButton.Text = economyModeEnabled and "● ON  •  LOW COST" or "○ OFF  •  SELECTED MODEL"
+        economyButton.Text = economyModeEnabled and "● ON  •  FEWER TOKENS" or "○ OFF  •  NORMAL TOKENS"
         economyButton.TextColor3 = Color3.fromRGB(245, 240, 255)
         economyButton.TextSize = 8
         economyButton.Parent = rightPanel
@@ -6570,9 +6620,9 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         economyCorner.Parent = economyButton
         economyButton.MouseButton1Click:Connect(function()
             economyModeEnabled = not economyModeEnabled
-            economyButton.Text = economyModeEnabled and "● ON  •  LOW COST" or "○ OFF  •  SELECTED MODEL"
-            economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
-            setOutput(economyModeEnabled and "Economy Mode enabled. Simple questions use the low-cost model." or "Economy Mode disabled. Questions use your selected model.")
+            economyButton.Text = economyModeEnabled and "● ON  •  FEWER TOKENS" or "○ OFF  •  NORMAL TOKENS"
+            economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(93, 53, 175) or Color3.fromRGB(46, 43, 65)
+            setOutput(economyModeEnabled and "Economy Mode ON: keeps your selected model and reduces prompt/output tokens." or "Economy Mode OFF: keeps your selected model and allows larger answers.")
         end)
 
         local economyDescription = Instance.new("TextLabel")
@@ -6580,7 +6630,7 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         economyDescription.Position = UDim2.new(0, 10, 0, compactRight and 194 or 259)
         economyDescription.Size = UDim2.new(1, -20, 0, compactRight and 30 or 41)
         economyDescription.Font = Enum.Font.Gotham
-        economyDescription.Text = "Uses fewer credits\nfor simple questions."
+        economyDescription.Text = "Keeps your selected model\nand uses fewer tokens."
         economyDescription.TextColor3 = Color3.fromRGB(172, 162, 205)
         economyDescription.TextSize = 8
         economyDescription.TextWrapped = true
@@ -6608,11 +6658,11 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
     else
         -- Compact layout: reserve separate rows for model/economy, input, Ask AI, and response.
         local compactModelLabel = makeSmallLabel(panel, "ModelSectionTitle",
-            UDim2.new(0, 10, 0, compactModelY), UDim2.new(0, 42, 0, 20),
+            UDim2.new(0, centerX, 0, compactModelY), UDim2.new(0, 38, 0, 22),
             "MODEL", Color3.fromRGB(205, 187, 255), 8, true)
         local getMainModel
         getMainModel, modelButton = AI_FUNCTIONS.CreateModelPicker(panel, "MainModelSelector", MODEL,
-            UDim2.new(0, 56, 0, compactModelY), UDim2.new(0.55, -62, 0, 21), 2, function(selectedModel)
+            UDim2.new(0, centerX + 42, 0, compactModelY), UDim2.new(0, math.max(90, centerWidth - 42), 0, 22), 2, function(selectedModel)
                 MODEL = selectedModel
                 pcall(function()
                     if type(writefile) == "function" then writefile(MODEL_FILE, selectedModel) end
@@ -6620,8 +6670,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
             end)
         economyButton = Instance.new("TextButton")
         economyButton.Name = "EconomyModeToggle"
-        economyButton.Position = UDim2.new(0.58, 0, 0, compactModelY)
-        economyButton.Size = UDim2.new(0.42, -10, 0, 21)
+        economyButton.Position = UDim2.new(0, centerX, 0, compactModelY + 26)
+        economyButton.Size = UDim2.new(0, centerWidth, 0, 22)
         economyButton.BackgroundColor3 = economyModeEnabled and Color3.fromRGB(74, 48, 151) or Color3.fromRGB(46, 43, 65)
         economyButton.BorderSizePixel = 0
         economyButton.Font = Enum.Font.GothamBold
@@ -6635,11 +6685,12 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         economyButton.MouseButton1Click:Connect(function()
             economyModeEnabled = not economyModeEnabled
             economyButton.Text = economyModeEnabled and "ECONOMY ON" or "ECONOMY OFF"
+            setOutput(economyModeEnabled and "Economy Mode ON: selected model unchanged; smaller prompts and token budgets." or "Economy Mode OFF: selected model unchanged; normal token budgets.")
         end)
         askButton = Instance.new("TextButton")
         askButton.Name = "AskGroq"
-        askButton.Position = UDim2.new(0, 10, 0, panelHeight - 86)
-        askButton.Size = UDim2.new(1, -20, 0, 20)
+        askButton.Position = UDim2.new(0, centerX, 0, panelHeight - 86)
+        askButton.Size = UDim2.new(0, centerWidth, 0, 20)
         askButton.BackgroundColor3 = Color3.fromRGB(108, 46, 235)
         askButton.BorderSizePixel = 0
         askButton.Font = Enum.Font.GothamBold
@@ -6658,8 +6709,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
 
     local runCommandButton = Instance.new("TextButton")
     runCommandButton.Name = "RunAICommand"
-    runCommandButton.Position = UDim2.new(0, centerX + centerWidth - 92, 0, footerInputY + (wideLayout and 3 or 1))
-    runCommandButton.Size = UDim2.fromOffset(84, wideLayout and 25 or 24)
+    runCommandButton.Position = UDim2.new(0, centerX + centerWidth - 74, 0, footerInputY + (wideLayout and 3 or 1))
+    runCommandButton.Size = UDim2.fromOffset(70, wideLayout and 25 or 24)
     runCommandButton.BackgroundColor3 = Color3.fromRGB(78, 51, 170)
     runCommandButton.BorderSizePixel = 0
     runCommandButton.Font = Enum.Font.GothamBold
@@ -6681,6 +6732,17 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         end
         runCommand(textValue)
     end)
+
+    updateSectionControls = function(category)
+        local aiChatSelected = category == "AI CHAT"
+        searchBox.Visible = not aiChatSelected
+        runCommandButton.Visible = not aiChatSelected
+        inputBox.PlaceholderText = aiChatSelected and "Ask Groq anything..." or "Enter a command or command argument..."
+        if aiChatSelected then
+            setOutput("AI Chat is selected. Ask a question below and tap ASK AI.")
+        end
+    end
+    updateSectionControls(activeCategory)
 
     -- Reset-key overlay remains integrated and still saves model + key together.
     local resetOverlay = Instance.new("Frame")
@@ -6827,7 +6889,8 @@ AI_FUNCTIONS.CreateGroqAssistantMenu = function()
         end
     end)
 
-    print("[AI] Roblox AI dashboard ready. Square launcher opens the categorized dashboard.")
+    print("[AI] Roblox AI ready. Permanent vertical Home and command-category sidebar enabled on all screen sizes.")
+    print("[AI] Economy Mode keeps the selected Groq model; it never switches to Llama 3.1 8B Instant.")
     return true
 end
 
